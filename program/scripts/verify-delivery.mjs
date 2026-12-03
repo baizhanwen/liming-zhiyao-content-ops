@@ -235,7 +235,19 @@ try {
     assert.equal(login.status, 200); cookie = login.headers.get("set-cookie").split(";")[0];
     assert.equal((await http("/api/first-run")).data.setupRequired, false);
     assert.equal((await http("/api/auth/session", { authenticated: true })).status, 200);
-    for (const page of ["/", "/settings", "/knowledge", ...(manifest.license.features.videoAnalysis ? ["/analysis"] : [])]) assert.equal((await http(page, { authenticated: true })).status, 200, page);
+    const legacyKnowledge = await http(`/knowledge?organizationId=${encodeURIComponent(administrator.organizationId)}`, { authenticated: true });
+    assert.equal(legacyKnowledge.status, 307, "Legacy brand knowledge must redirect to the space workspace");
+    const location = legacyKnowledge.headers.get("location");
+    assert.ok(location);
+    const knowledgePage = new URL(location, origin);
+    assert.equal(knowledgePage.origin, origin);
+    assert.equal(knowledgePage.pathname, "/space");
+    assert.equal(knowledgePage.searchParams.get("tab"), "knowledge");
+    assert.equal(knowledgePage.searchParams.get("organizationId"), administrator.organizationId);
+    const pages = ["/", "/settings", knowledgePage.pathname + knowledgePage.search, "/studio?view=drafts"];
+    if (manifest.license.features.videoAnalysis) pages.push("/analysis");
+    if (manifest.license.features.insights) pages.push("/insights?view=overview");
+    for (const page of pages) assert.equal((await http(page, { authenticated: true })).status, 200, page);
   });
   if (manifest.license.features.videoAnalysis && process.env.DELIVERY_TEST_PYTHON_ENV) await check("analyzer-empty-queue-concurrent-start-and-supervisor-recovery", async () => {
     await run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(sourceRoot, "scripts/verify-analyzer-delivery.ps1"), "-InstallRoot", installRoot, "-PythonEnvironment", process.env.DELIVERY_TEST_PYTHON_ENV, "-BaseUrl", origin]);
