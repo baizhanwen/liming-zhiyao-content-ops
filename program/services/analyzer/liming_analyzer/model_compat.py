@@ -1,4 +1,4 @@
-"""Explicit request compatibility for the configured MiniMax multimodal model."""
+"""Explicit request compatibility for MiniMax models with tunable thinking."""
 from typing import Any
 
 
@@ -21,7 +21,11 @@ def is_minimax_flash(provider: str, model: str) -> bool:
 
 def completion_options(provider: str, model: str, output_tokens: int) -> dict[str, Any]:
     """Keep the host's existing per-call budget, including reasoning tokens."""
-    if is_minimax_flash(provider, model):
+    if provider.strip().lower() == "minimax" and model.strip().lower() in {
+        "minimax-m3.1-flash", "minimax-m4",
+    }:
+        # Both models default to maximum thinking. Use low effort to leave
+        # space for the structured answer within the existing output budget.
         return {
             "max_completion_tokens": output_tokens,
             "extra_body": {"reasoning_effort": "low"},

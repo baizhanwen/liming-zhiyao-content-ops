@@ -1,8 +1,8 @@
 "use client";
 
 import { SplitWorkspace } from "./SplitWorkspace";
-import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
+import { navigateWorkbench } from "../lib/workbench-navigation";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { readApiError as messageFrom } from "../lib/client-format";
 import { preferredOrganizationId, preferredProjectId, rememberCurrentScope, scopedFetch } from "../lib/client-scope";
@@ -18,7 +18,6 @@ export function ProjectManager({ requestedOrganizationId, requestedProjectId, st
   requestedProjectId: string;
   strategyOverview: boolean;
 }) {
-  const router = useRouter();
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [organizationId, setOrganizationId] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
@@ -67,7 +66,7 @@ export function ProjectManager({ requestedOrganizationId, requestedProjectId, st
       const scope = new URLSearchParams({ organizationId: id });
       if (projectId) scope.set("projectId", projectId);
       if (strategyOverview) scope.set("view", "strategies");
-      router.replace(`/projects?${scope}`, { scroll: false });
+      navigateWorkbench(`/projects?${scope}`, { replace: true, scroll: false });
     } catch (reason) { setError(reason instanceof Error ? reason.message : "加载失败"); }
     finally { setLoading(false); }
   }

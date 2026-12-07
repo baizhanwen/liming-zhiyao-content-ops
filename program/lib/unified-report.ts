@@ -89,6 +89,22 @@ export function readVideoUnifiedReport(value: unknown, content: ContentAnalysis 
   const parsed = unifiedSchema.safeParse(value);
   if (!parsed.success) return { status: "invalid", value: null, issues: ["统一报告字段、状态或计量格式无效。"] };
   const report = parsed.data, issues: string[] = [];
+  // Earlier v2 reports could finish every module while retaining an opening
+  // evidence gap. Recover the omitted reasons on Zod's copy from the saved
+  // content metadata, then check the same report and evidence as usual.
+  if (report.version === "unified-report.v2" && report.status === "partial" && report.outcome.report === "partial"
+    && !report.validation.passed && !report.validation.issues.length
+    && content?.status === "partial" && !content.validation.passed
+    && content.validation.issues.length === 1 && content.validation.issues[0] === "content_incomplete"
+    && report.sections.every(row => row.status === "completed" || row.status === "not_applicable")) {
+    for (const key of ["text_expression_value", "visual"] as const) {
+      const module = content.module_status[key];
+      if (module.status === "completed" && module.validation.passed
+        && module.reason === "required_opening_evidence_incomplete" && module.source_coverage?.required_opening_complete === false) {
+        report.validation.issues.push(`${key}:required_opening_evidence_incomplete`);
+      }
+    }
+  }
   const add = (message: string) => { if (!issues.includes(message)) issues.push(message); };
   if (!content) add("统一报告缺少可验证的内容证据注册表。");
   const registry = new Map(content?.evidence_registry.map(row => [row.id, row]) ?? []);

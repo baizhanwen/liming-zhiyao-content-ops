@@ -89,8 +89,37 @@ async function routeFixture(t) {
   const claim = () => post("internal/analysis-jobs/claim", { workerId: "test-worker", leaseSeconds: 300 });
   const job = () => f.sqlite.prepare("SELECT * FROM analysis_jobs WHERE id = ?").get(jobId);
   const list = () => f.load("app/api/videos/route.ts").GET(new Request(`http://localhost/api/videos?organizationId=${i.organizationId}&projectId=test-project`));
-  return { ...f, jobId, post, claim, job, list };
+  return { ...f, jobId, post, claim, job, list, seed };
 }
+
+test("analysis records report only whole missing sections for the latest partial result", async t => {
+  const f = await routeFixture(t);
+  f.sqlite.prepare("UPDATE analysis_jobs SET status='partial' WHERE id=?").run(f.jobId);
+  const sections = ["text_topic_structure_audience", "text_expression_value", "visual", "synthesis"].map(key => ({
+    key, status: "completed", findings: [{ text: "synthetic-private-finding" }],
+  }));
+  sections[2] = { ...sections[2], status: "not_applicable", findings: [] };
+  const body = { unified_report: { sections, validation: { passed: false, issues: ["text_expression_value:required_opening_evidence_incomplete"] } } };
+  const report = f.seed("video_analyses", { analysis_job_id: f.jobId, video_id: f.job().video_id,
+    schema_version: "analysis.v12", report_json: JSON.stringify(body) });
+  const listed = async () => {
+    const response = await f.list();
+    assert.equal(response.status, 200);
+    const { jobs: [job] } = await response.json();
+    assert.equal(job.status, "partial");
+    assert.equal(job.report_modules_json, undefined);
+    assert.doesNotMatch(JSON.stringify(job), /synthetic-private-finding/u);
+    return job.missing_report_modules;
+  };
+  assert.deepEqual(await listed(), []);
+
+  sections[1] = { ...sections[1], status: "failed", findings: [] };
+  sections[3] = { ...sections[3], status: "not_acquired", findings: [] };
+  f.seed("video_analyses", { analysis_job_id: f.jobId, video_id: f.job().video_id,
+    schema_version: "analysis.v12", report_json: JSON.stringify(body) });
+  assert.deepEqual(await listed(), ["文案、价值与行动", "综合判断与建议"]);
+  assert.ok(f.sqlite.prepare("SELECT id FROM video_analyses WHERE id=?").get(report));
+});
 
 test("real routes persist measured starts, safe observations and frozen cancel/fail clocks across retries", async t => {
   const f = await routeFixture(t);

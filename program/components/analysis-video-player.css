@@ -1,0 +1,11 @@
+.analysis-video-player { position: relative; }
+.analysis-video-player video { min-height: 130px; }
+.analysis-video-actions {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 8px;
+  color: white; background: rgb(0 0 0 / 16%);
+}
+.analysis-video-actions :is(button, span) {
+  display: inline-flex; align-items: center; gap: 6px; border-radius: 999px; padding: 7px 12px;
+  background: rgb(18 27 28 / 88%); color: white; font-size: 13px;
+}
+.analysis-video-actions button { border: 1px solid rgb(255 255 255 / 65%); cursor: pointer; }

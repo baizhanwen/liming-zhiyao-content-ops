@@ -13,11 +13,13 @@ from liming_analyzer.content_analysis import MODULES
 from liming_analyzer.providers import InstructorStructureAnalyzer
 
 
-def run(*, reviewed=True, failures=None, cap=6_000, provider="minimax", checkpoint=None, targets=None, sdk=None):
+def run(*, reviewed=True, failures=None, cap=6_000, provider="minimax", checkpoint=None, targets=None, sdk=None,
+        model=None, profile="max"):
     sdk = sdk or OfflineSdk(failures=failures)
     ledger, checkpoints = Ledger(), []
     analyzer = InstructorStructureAnalyzer(
-        api_key="", base_url="https://synthetic.invalid", model="MiniMax-M3.1-Flash" if provider == "minimax" else "fixture",
+        api_key="", base_url="https://synthetic.invalid",
+        model=model or ("MiniMax-M3.1-Flash" if provider == "minimax" else "fixture"),
         provider=provider, client=sdk, report_model=LegacyResponse, max_output_tokens=cap,
         generate_content_features=True, generate_unified_report=True, generate_reviewed_report=reviewed,
         call_recorder=ledger,
@@ -28,7 +30,7 @@ def run(*, reviewed=True, failures=None, cap=6_000, provider="minimax", checkpoi
         payload["retry_module_keys"] = list(targets)
     job = ClaimedJob(
         "length-fixture", "org", "project", "video", "upload", "analyzing", 84, 1,
-        {"transcript_review_enabled": False} if reviewed else {}, analysis_profile="max",
+        {"transcript_review_enabled": False} if reviewed else {}, analysis_profile=profile,
         checkpoint_stage="evidence_ready" if checkpoint else None, checkpoint=payload or None,
     )
     return analyzer.analyze(job, *inputs()), sdk, ledger, checkpoints
@@ -36,6 +38,21 @@ def run(*, reviewed=True, failures=None, cap=6_000, provider="minimax", checkpoi
 
 def section(result, module=MODULES[1]):
     return next(row for row in result.report["unified_report"]["sections"] if row["key"] == module)
+
+
+def test_minimax_m4_uses_low_reasoning_with_original_text_module_budgets():
+    budgets = {
+        "content_classification:" + MODULES[0]: [3_000, 6_000],
+        "content_classification:" + MODULES[1]: [4_500, 6_000],
+    }
+    result, sdk, _ledger, _checkpoints = run(
+        model="MiniMax-M4", profile="standard", failures={task: ["length"] for task in budgets},
+    )
+    for task, expected in budgets.items():
+        calls = [row for row in sdk.calls if row["task"] == task]
+        assert [row["max_completion_tokens"] for row in calls] == expected
+        assert all(row["extra_body"] == {"reasoning_effort": "low"} and "max_tokens" not in row for row in calls)
+    assert result.report["unified_report"]["status"] == "complete"
 
 
 @pytest.mark.parametrize("reviewed", [False, True])

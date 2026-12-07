@@ -151,6 +151,13 @@ def analyze_reviewed(analyzer: Any, job: Any, media: Any, transcript: Any, visua
             with lock:
                 used = paid_calls.get(call_key, 0)
                 if used >= 2:
+                    if repairing:
+                        # A length retry may already have used the final call.
+                        # Carry the rejected response's issues into the saved failure.
+                        raise UnifiedRequestError(
+                            {**diagnostics[task], "failure_kind": "schema_invalid"},
+                            safe_validation_issues=payload["response_repair"]["issues"],
+                        )
                     raise UnifiedRequestError({**_empty_diagnostics(), "failure_kind": "evidence_invalid"})
                 paid_calls[call_key] = used + 1
             stamp = time.monotonic()
@@ -196,8 +203,12 @@ def analyze_reviewed(analyzer: Any, job: Any, media: Any, transcript: Any, visua
                 if task.startswith("content_classification:"):
                     request_payload = _content_length_recovery_payload(payload, requested)
                     continue
-            raise UnifiedRequestError(aggregate, safe_candidate=_safe_schema_candidate(error, detail, allow_markdown=True),
-                                      safe_validation_issues=_schema_validation_issues(error)) from error
+            raise UnifiedRequestError(
+                aggregate,
+                safe_candidate=_safe_schema_candidate(error, detail, allow_markdown=True,
+                                                       expected_tool_name=response_model.__name__),
+                safe_validation_issues=_schema_validation_issues(error),
+            ) from error
         raise RuntimeError("bounded request did not produce a result")
 
     # Establish a resumable source signature before a paid request, including a
@@ -316,14 +327,18 @@ def analyze_reviewed(analyzer: Any, job: Any, media: Any, transcript: Any, visua
                          "reason": None if status == "completed" else state.get("reason") or "required_evidence_not_acquired",
                          "diagnostics": diag})
     issues = list(content["validation"]["issues"])
+    for module, state in content["module_status"].items():
+        if state.get("reason") == "required_opening_evidence_incomplete":
+            issues.append(f"{module}:required_opening_evidence_incomplete")
     for row in sections:
         if row["status"] not in {"completed", "not_applicable"}:
             issues.append(f"{row['key']}:{row['diagnostics']['failure_kind'] or row['status']}")
     issues = list(dict.fromkeys(issues))
     complete = not issues and content["status"] == "complete"
     if not complete:
+        issues = issues or ["content_incomplete"]
         content["status"] = "partial"
-        content["validation"] = {"passed": False, "issues": issues or ["content_incomplete"]}
+        content["validation"] = {"passed": False, "issues": issues}
     compatibility = _compatibility_fields(sections, findings_by_module, content, {**canonical, "paragraphs": safe_paragraphs})
     document = {"version": "unified-report.v2",
                 "outcome": {"processing": "completed", "report": "complete" if complete else "partial",

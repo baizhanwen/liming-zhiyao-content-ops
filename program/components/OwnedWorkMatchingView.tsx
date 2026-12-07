@@ -2,7 +2,7 @@
 import { readApiError as readError, formatClientDate } from "../lib/client-format";
 
 
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { useCallback, useEffect, useState } from "react";
 import { scopedFetch } from "../lib/client-scope";
 

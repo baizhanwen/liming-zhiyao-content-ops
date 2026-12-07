@@ -1,6 +1,6 @@
 "use client";
 import { readApiError as readError } from "../lib/client-format";
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { materialCardState } from "../lib/material-analysis-state";
 import { ChangeEvent, FormEvent, useCallback, useRef, useState } from "react";
 import { readMaterialArchive, readMaterialResponse, materialManifestFiles } from "../lib/material-archive";

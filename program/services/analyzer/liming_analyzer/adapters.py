@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .api_client import AnalysisResult, ClaimedJob
+from .content_report_contract import fit_report_storage
 
 
 @dataclass(frozen=True)
@@ -156,7 +157,7 @@ def build_analysis_result(
     ]
     return AnalysisResult(
         schema_version=structure.schema_version,
-        report=structure.report,
+        report=fit_report_storage(structure.report),
         confidence=structure.confidence,
         transcript=TranscriptResult(transcript.language, transcript.full_text, segments, transcript.confidence),
         model_provider=structure.model_provider,

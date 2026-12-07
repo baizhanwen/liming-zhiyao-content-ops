@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { WorkbenchLink as Link } from "../../../components/WorkbenchLink";
 import { AppShell } from "../../../components/AppShell";
 import { ModuleHeader } from "../../../components/ModuleHeader";
 import { AnalysisDetail } from "../../../components/AnalysisDetail";

@@ -141,7 +141,8 @@ def _schema_validation_issues(error: Exception) -> list[str]:
 
 
 def _safe_schema_candidate(error: Exception, details: Mapping[str, Any],
-                           *, allow_markdown: bool = False) -> dict[str, Any] | None:
+                           *, allow_markdown: bool = False,
+                           expected_tool_name: str | None = None) -> dict[str, Any] | None:
     """Retain only bounded response JSON, never SDK request or exception fields."""
     if details.get("failure_kind") != "schema_invalid" or details.get("finish_reason") in {"length", "max_tokens"}:
         return None
@@ -164,16 +165,27 @@ def _safe_schema_candidate(error: Exception, details: Mapping[str, Any],
             if not isinstance(choices, (list, tuple)) or not choices:
                 continue
             choice = choices[0]
-            if _get(choice, "finish_reason") in {"length", "max_tokens"}:
+            reason = _get(choice, "finish_reason")
+            if reason in {"length", "max_tokens"}:
                 continue
-            content = _get(_get(choice, "message"), "content")
+            message = _get(choice, "message")
+            is_tool_response = expected_tool_name is not None and reason == "tool_calls"
+            content = _get(message, "content")
+            if is_tool_response:
+                calls = _get(message, "tool_calls")
+                if not isinstance(calls, (list, tuple)) or len(calls) != 1 or _get(calls[0], "type") != "function":
+                    continue
+                function = _get(calls[0], "function")
+                if _get(function, "name") != expected_tool_name:
+                    continue
+                content = _get(function, "arguments")
             if not isinstance(content, str) or len(content) > 65_536:
                 continue
             try:
                 if len(content.encode("utf-8")) > 65_536:
                     continue
                 decoded = content
-                if allow_markdown:
+                if allow_markdown and not is_tool_response:
                     # Only one complete JSON fence around the entire response.
                     # Never extract an object from commentary or join fences;
                     # the unchanged strict JSON decoder still rejects extras.

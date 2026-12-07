@@ -66,7 +66,7 @@ test("each direction shows up to six concrete classifications with more directly
   assert.equal(sections.length, 4);
   for (const [index, section] of view.sections.entries()) {
     const primary = section.classifications.filter(row => row.featured);
-    const more = section.classifications.filter(row => !row.featured);
+    const more = section.classifications.filter(row => row.state === "known" && !row.featured);
     assert.equal(primary.length, Math.min(6, section.classifications.filter(row => row.state === "known" && row.tags.length).length));
     assert.ok(primary.every(row => row.state === "known" && row.tags.length));
     const body = sections[index][2];
@@ -85,14 +85,13 @@ test("each direction shows up to six concrete classifications with more directly
   assert.doesNotMatch(html, /report-section-tags|识别出的内容特征|content-dimension-card/);
 });
 
-test("all unknown results remain available in the disclosure without occupying the primary group", () => {
+test("unknown classifications leave the report's actual findings visible without an empty disclosure", () => {
   const report = structuredClone(produced);
   for (const row of report.content_analysis.classifications) Object.assign(row, { state: "unknown", tags: null, primary_tag: null, reason: "model_could_not_determine_from_available_evidence", evidence_ids: [] });
   const view = analysisReportView("analysis.v11", report), html = render(view);
   assert.ok(view.sections.every(section => section.classifications.every(row => !row.featured)));
-  assert.equal((html.match(/暂无可确定的主要分类。/g) || []).length, 4);
-  assert.equal((html.match(/<details class="report-more-classifications">/g) || []).length, 4);
-  assert.equal((html.match(/data-dimension=/g) || []).length, 64);
+  assert.doesNotMatch(html, /暂无可确定的主要分类|report-more-classifications|data-dimension=|无法判断/);
+  assert.equal((html.match(/class="report-finding"/g) || []).length, 15);
 });
 
 test("classification values preserve primary labels, unknown, absent, unavailable and inapplicable as distinct states", () => {
@@ -114,7 +113,8 @@ test("classification values preserve primary labels, unknown, absent, unavailabl
   assert.equal(rows.find(row => row.dimensionId === "value.repetition").value, "无明显重复");
   assert.equal(rows.find(row => row.dimensionId === "audience.stage").value, "未取得所需材料");
   assert.equal(rows.find(row => row.dimensionId === "audience.context").value, "不适用");
-  assert.match(html, /现有依据不足以确定这一项/);
+  assert.match(html, /无明显重复/);
+  assert.doesNotMatch(html, /现有依据不足以确定这一项|data-dimension="(?:value.actionability|audience.stage|audience.context)"/);
   assert.doesNotMatch(html, /model_could_not_determine|required_evidence_not_available|dimension_not_applicable/);
   assert.match(unifiedReportMarkdown("合成分类", view), /可操作程度：无法判断/);
 });

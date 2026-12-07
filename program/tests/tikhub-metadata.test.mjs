@@ -6,6 +6,7 @@ const workId = "7621970063271234571";
 const otherId = "7621970063271234572";
 const input = { platformWorkId: workId, sourceUrl: "https://www.douyin.com/video/" + workId, apiKey: "test-key" };
 const cover = "https://p3-sign.douyinpic.com/abc.jpeg";
+const playback = "https://v3-fixture.douyinvod.com/hash/time/video/tos/cn/tos-cn-ve-15/fixture?br=500&sign=public-cdn-signature";
 const detail = {
   aweme_id: workId, item_title: "标题", desc: "完整描述与标签",
   author: { nickname: "作者", sec_uid: "MS4wLjABAAAA_fixture_author", uid: "9007199254740993123" }, create_time: 1700000000,
@@ -23,6 +24,62 @@ function envelope(data) {
   const raw = JSON.stringify({ code: 200, data }).replaceAll('"aweme_id":"' + workId + '"', '"aweme_id":' + workId);
   return new Response(raw);
 }
+
+test("playback accepts an exact public video and a direct HTTPS media rendition, through one bounded detail request", async t => {
+  const { fetchTikHubPlayback } = provider(t);
+  const calls = [];
+  const raw = { ...detail, video: { ...detail.video, play_addr_h264: { url_list: [cover, playback] } }, status: { is_delete: false, private_status: 0 } };
+  const url = await fetchTikHubPlayback({ ...input, durationMs: 12505 }, async (address, init) => {
+    calls.push(address);
+    assert.ok(init.signal);
+    return envelope({ aweme_list: [raw] });
+  });
+  assert.equal(url, playback);
+  assert.equal(calls.length, 1);
+  assert.equal(new URL(calls[0]).pathname, "/api/v1/douyin/app/v3/fetch_one_video_v2");
+});
+
+test("playback withholds restricted works, mismatched measurements, unsafe or credential-bearing URLs, downloads and missing media", async t => {
+  const { fetchTikHubPlayback } = provider(t);
+  const base = { ...detail, status: { is_delete: false, private_status: 0 } };
+  const read = (status, urls, extra = {}, filter = {}) => fetchTikHubPlayback({ ...input, durationMs: 12500 }, async () => envelope({
+    aweme_list: [{ ...base, status, video: { ...detail.video, play_addr: { url_list: urls } }, ...extra }], ...filter,
+  }));
+  for (const status of [{}, { is_delete: true, private_status: 0 }, { is_delete: false, private_status: 1 },
+    { ...base.status, is_prohibited: true }, { ...base.status, is_private: true }, { ...base.status, allow_share: false }]) {
+    assert.equal(await read(status, [playback]), null);
+  }
+  for (const candidate of [playback.replace("https:", "http:"), playback.replace(".douyinvod.com", ".douyinvod.com.invalid"),
+    playback.replace("/video/tos/", "/redirect/to/"), playback + "&api_key=private", playback + "&cookie=session",
+    playback + "&sign=" + input.apiKey, playback.replace("v3-fixture", "user@v3-fixture"), cover]) {
+    assert.equal(await read(base.status, [candidate]), null);
+  }
+  assert.equal(await read(base.status, [playback], {}, { filter_list: [{ reason: 5 }] }), null);
+  assert.equal(await read(base.status, [playback], { images: [{}] }), null);
+  assert.equal(await read(base.status, [playback], { video: { duration: 1200, play_addr: { url_list: [playback] } } }), null);
+  assert.equal(await read(base.status, [], { video: { duration: 12500, download_addr: { url_list: [playback] } } }), null);
+  await assert.rejects(read(base.status, [playback], { aweme_id: otherId }));
+});
+
+test("unavailable playback results are shared briefly and a later user attempt can resolve again", async t => {
+  const { cachedPlaybackSource } = runtimeFixture(t).load("lib/video-playback-source.ts");
+  let calls = 0, now = 1_000, settle;
+  t.mock.method(Date, "now", () => now);
+  const first = cachedPlaybackSource("scope/video", async () => {
+    calls++;
+    await new Promise(resolve => { settle = resolve; });
+    throw new Error("synthetic upstream failure");
+  });
+  const duplicate = () => { throw new Error("unexpected second lookup"); };
+  assert.equal(cachedPlaybackSource("scope/video", duplicate), first);
+  settle();
+  assert.equal(await first, null);
+  assert.equal(cachedPlaybackSource("scope/video", duplicate), first);
+  assert.equal(await cachedPlaybackSource("other/video", async () => "other"), "other");
+  now += 31_000;
+  assert.equal(await cachedPlaybackSource("scope/video", async () => { calls++; return playback; }), playback);
+  assert.equal(calls, 2);
+});
 
 test("direct and short URLs bind metadata, official zero plays and original cover to an exact 64-bit work ID", async t => {
   const { fetchTikHubMetadata } = provider(t);

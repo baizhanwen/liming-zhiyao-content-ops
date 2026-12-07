@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { useSearchParams } from "next/navigation";
 import { ArrowLeft, ChartScatter, ChevronRight, ImageOff, UserRoundSearch } from "lucide-react";
 import type { AnalyzedAccountsData, AnalyzedWork } from "../lib/analyzed-accounts";
@@ -42,11 +42,21 @@ function WorkCover({ work }: { work: AnalyzedWork }) {
 type Result = { request: string; data?: AnalyzedAccountsData; error?: string };
 type Notice = { failed: boolean; text: string; accountKey?: string };
 
+function subscribeToHistoryTraversal(callback: () => void) {
+  window.addEventListener("popstate", callback);
+  return () => window.removeEventListener("popstate", callback);
+}
+
 export function AnalyzedAccountsOverview({ organizationId, projectId }: { organizationId: string; projectId: string }) {
-  const params = useSearchParams();
+  const routeParams = useSearchParams();
+  // Same-document history can move back to the route's initial URL without a router render.
+  const search = useSyncExternalStore(subscribeToHistoryTraversal, () => window.location.search.slice(1), () => routeParams.toString());
+  const params = new URLSearchParams(search);
   const scope = new URLSearchParams({ organizationId, projectId }).toString();
   const sameScope = (!params.get("organizationId") || params.get("organizationId") === organizationId) &&
     (!params.get("projectId") || params.get("projectId") === projectId);
+  const localAccountNavigation = params.get("organizationId") === organizationId && params.get("projectId") === projectId &&
+    (params.get("view") ?? "overview") === "overview";
   const selectedKey = sameScope ? params.get("account") : null;
   const order = params.get("sort");
   const sort: SortKey = order === "plays" || order === "likes" ? order : "publishedAt";
@@ -140,13 +150,13 @@ export function AnalyzedAccountsOverview({ organizationId, projectId }: { organi
   if (selectedKey) return <section className="panel analyzed-accounts" aria-label="账号作品">
     <header className="analyzed-accounts-head">
       <div>
-        <Link href={overviewHref()} className="analyzed-back"><ArrowLeft size={14} aria-hidden="true" />全部账号</Link>
+        <Link href={overviewHref()} shallow={localAccountNavigation} className="analyzed-back"><ArrowLeft size={14} aria-hidden="true" />全部账号</Link>
         <h2>{pending ? "待识别作品" : account?.name || "账号作品"}</h2>
         {account && <p>已分析 {counts.format(account.workCount)} 条作品</p>}
       </div>
     </header>
     {pending && notice && <p className={`analyzed-status${notice.failed ? " failed" : ""}`} role={notice.failed ? "alert" : "status"}>
-      {notice.text}{notice.accountKey && <Link href={overviewHref(notice.accountKey)}>查看账号</Link>}
+      {notice.text}{notice.accountKey && <Link href={overviewHref(notice.accountKey)} shallow={localAccountNavigation}>查看账号</Link>}
     </p>}
     {!account ? <p className="analyzed-empty">{pending ? "当前没有待识别作品。" : "当前空间没有这个账号的已分析作品。"}</p> : <>
       {!pending && <AccountWorkScatter key={account.accountKey} accounts={[account]} scope={scope} />}
@@ -155,7 +165,7 @@ export function AnalyzedAccountsOverview({ organizationId, projectId }: { organi
       <div className="analyzed-work-list-head">
         <h3>作品列表</h3>
         <div className="analyzed-sort" role="group" aria-label="作品排序">
-          {(Object.keys(sortLabels) as SortKey[]).map(key => <Link key={key} href={overviewHref(selectedKey, key)} replace scroll={false}
+          {(Object.keys(sortLabels) as SortKey[]).map(key => <Link key={key} href={overviewHref(selectedKey, key)} shallow={localAccountNavigation} replace scroll={false}
             aria-current={key === sort ? "true" : undefined}>{sortLabels[key]}</Link>)}
         </div>
       </div>
@@ -191,7 +201,7 @@ export function AnalyzedAccountsOverview({ organizationId, projectId }: { organi
     {compareWorks && knownAccounts.length > 0 && <AccountWorkScatter accounts={knownAccounts} scope={scope} showAuthors />}
     {data.accounts.length ? <ul className="analyzed-account-list">{data.accounts.map(item => {
       const unknown = item.accountKey === "unidentified";
-      return <li key={item.accountKey}><Link href={overviewHref(item.accountKey)}>
+      return <li key={item.accountKey}><Link href={overviewHref(item.accountKey)} shallow={localAccountNavigation}>
         <span className={`analyzed-account-avatar${unknown ? " pending" : ""}`} aria-hidden="true">
           {unknown ? <UserRoundSearch size={19} /> : Array.from(item.name)[0]}
         </span>

@@ -8,7 +8,7 @@ import { readApiError as readError } from "../lib/client-format";
 
 
 import { FormEvent, useCallback, useMemo, useState } from "react";
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { contentStatusLabels, type ContentStatus } from "../lib/content-workflow";
 import { rememberCurrentScope, scopedFetch } from "../lib/client-scope";
 import type { ProductionPack } from "../lib/content-production";

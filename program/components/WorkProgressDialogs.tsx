@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowUpRight, Check, X } from "lucide-react";
 import { readApiError } from "../lib/client-format";

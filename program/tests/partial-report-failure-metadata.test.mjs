@@ -3,21 +3,15 @@ import test from "node:test";
 import { runtimeFixture } from "./helpers/runtime-fixture.mjs";
 import { unifiedAnalysisReportFixture } from "./helpers/content-analysis-fixture.mjs";
 
-function historicalPartialReport(reason = "length") {
+function originalV12Report() {
   const report = unifiedAnalysisReportFixture(), content = report.content_analysis, unified = report.unified_report;
   report.analysis_meta.contract_version = "analysis.v12";
   report.analysis_meta.transcript_review_enabled = false;
   report.analysis_meta.transcript_source_kind = "asr";
-  report.analysis_meta.quality_audit = { status: "review", acceptance_passed: false, completion_status: "partial", issues: [`text_expression_value:${reason}`] };
-  content.status = unified.status = "partial";
-  content.validation = unified.validation = { passed: false, issues: [`text_expression_value:${reason}`] };
-  Object.assign(content.module_status.text_expression_value, { status: "failed", reason, validation: { passed: false, issues: [] } });
-  Object.assign(unified.sections[1], { status: "failed", reason, findings: [] });
-  Object.assign(unified.sections[1].diagnostics, { failure_kind: "length", finish_reason: "length" });
   content.methodology.transcript_basis = "original";
   content.methodology.transcript_review = { total_segments: 1, accepted_segments: 1, uncertain_segment_ids: [], uncertain_ranges: [], first_source_segment_id: "transcript:0001" };
   unified.version = "unified-report.v2";
-  unified.outcome = { processing: "completed", report: "partial", manuscript: "original", review_segment_count: 0 };
+  unified.outcome = { processing: "completed", report: "complete", manuscript: "original", review_segment_count: 0 };
   Object.assign(unified.methodology, { pipeline_version: "unified-analysis.v2", canonical_version: "canonical-transcript.v2", transcript_basis: "original" });
   Object.assign(unified.canonical, { version: "canonical-transcript.v2", status: "original" });
   delete unified.canonical.changes;
@@ -26,6 +20,64 @@ function historicalPartialReport(reason = "length") {
   report.spoken_script_set = { corrected_original: { status: "original", text: report.spoken_script.join("\n"), paragraphs: [...report.spoken_script] } };
   return report;
 }
+
+function historicalPartialReport(reason = "length") {
+  const report = originalV12Report(), content = report.content_analysis, unified = report.unified_report;
+  report.analysis_meta.quality_audit = { status: "review", acceptance_passed: false, completion_status: "partial", issues: [`text_expression_value:${reason}`] };
+  content.status = unified.status = unified.outcome.report = "partial";
+  content.validation = unified.validation = { passed: false, issues: [`text_expression_value:${reason}`] };
+  Object.assign(content.module_status.text_expression_value, { status: "failed", reason, validation: { passed: false, issues: [] } });
+  Object.assign(unified.sections[1], { status: "failed", reason, findings: [] });
+  Object.assign(unified.sections[1].diagnostics, { failure_kind: "length", finish_reason: "length" });
+  return report;
+}
+
+function historicalOpeningGap() {
+  const report = originalV12Report(), content = report.content_analysis, unified = report.unified_report;
+  content.status = unified.status = unified.outcome.report = "partial";
+  content.validation = { passed: false, issues: ["content_incomplete"] };
+  unified.validation = { passed: false, issues: [] };
+  for (const key of ["text_expression_value", "visual"]) {
+    Object.assign(content.module_status[key], {
+      reason: "required_opening_evidence_incomplete",
+      source_coverage: { complete: false, included_evidence_count: 2, available_evidence_count: 2,
+        required_opening_complete: false, temporal_groups_available: [], temporal_groups_included: [],
+        input_token_limit: 4_000, estimated_payload_tokens: 500 },
+    });
+  }
+  return report;
+}
+
+test("a v12 opening evidence gap keeps all available sections visible and the report partial", t => {
+  const f = runtimeFixture(t), report = historicalOpeningGap(), stored = JSON.stringify(report);
+  const { readUnifiedReport } = f.load("lib/unified-report.ts");
+  assert.deepEqual(readUnifiedReport(report)?.validation, { passed: false, issues: [
+    "text_expression_value:required_opening_evidence_incomplete", "visual:required_opening_evidence_incomplete",
+  ] });
+  const view = f.load("lib/analysis-report-view.ts").analysisReportView("analysis.v12", report);
+  assert.equal(view.invalid, false);
+  assert.equal(view.legacy, false);
+  assert.equal(view.complete, false);
+  assert.deepEqual(view.sections.map(section => section.status), Array(4).fill("completed"));
+  const { missingReportSections, reportRecoverySummary } = f.load("lib/analysis-recovery-view.ts");
+  assert.deepEqual(missingReportSections(view), []);
+  assert.equal(reportRecoverySummary(view), null);
+  assert.equal(f.load("lib/analysis-quality.ts").assessAnalysisQuality("analysis.v12", report).accepted, false);
+  assert.equal(JSON.stringify(report), stored);
+});
+
+for (const [name, mutate] of [
+  ["unverified opening gap", report => {
+    for (const key of ["text_expression_value", "visual"]) report.content_analysis.module_status[key].source_coverage.required_opening_complete = null;
+  }],
+  ["unrelated content failure", report => { report.content_analysis.validation.issues = ["other_failure"]; }],
+  ["missing evidence reference", report => { report.unified_report.sections[2].findings[0].evidence_ids = ["vision:0009"]; }],
+  ["inconsistent status", report => { report.unified_report.outcome.report = "complete"; }],
+]) test(`opening coverage recovery still rejects ${name}`, t => {
+  const f = runtimeFixture(t), report = historicalOpeningGap();
+  mutate(report);
+  assert.equal(f.load("lib/unified-report.ts").readUnifiedReport(report), null);
+});
 
 const knownReasons = ["length", "overloaded", "timeout", "provider_error", "schema_invalid", "evidence_invalid", "input_budget", "canonical_failed", "input_budget_exceeded", "classification_request_failed", "not_requested", "upstream_module_failed"];
 for (const reason of knownReasons) test(`a historical failed module with empty SDK issues keeps three usable sections: ${reason}`, t => {

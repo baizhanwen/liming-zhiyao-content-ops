@@ -11,7 +11,7 @@ import { SplitWorkspace } from "./SplitWorkspace";
 import { rewriteCharacterCount } from "../lib/single-benchmark-rewrite";
 import { CoreStrategyPreview } from "./CoreStrategyPreview";
 import type { CoreContentStrategy } from "../lib/content-strategy-policy";
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { topicKnowledgeSelection } from "../lib/topic-knowledge-selection";
 import type { ProductionPack } from "../lib/content-production";
 import { preferredProjectId, rememberCurrentScope, scopedFetch } from "../lib/client-scope";

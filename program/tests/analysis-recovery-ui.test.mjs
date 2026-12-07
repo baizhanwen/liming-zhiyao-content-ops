@@ -119,7 +119,7 @@ test("normalized historical partial reports retain completed content and display
   assert.equal(view.invalid, false); assert.equal(view.sections.filter(section => section.status === "completed").length, 3);
   const { reportRecoverySummary } = f.load("lib/analysis-recovery-view.ts");
   const summary = reportRecoverySummary(view);
-  assert.match(summary, /已保留 3 个完成部分.*文案、价值与行动.*模型输出没有完整返回/);
+  assert.equal(summary, "待补分析：文案、价值与行动（模型输出没有完整返回）。");
   assert.doesNotMatch(summary, /注册表|重复的证据引用/);
   assert.equal(reportRecoverySummary({ ...view, invalid: true }), null, "Invalid evidence must not be presented as recovered content");
   const root = fileURLToPath(new URL("../", import.meta.url)), cache = new Map();
@@ -142,4 +142,13 @@ test("normalized historical partial reports retain completed content and display
     assert.match(html, tone === "error" ? /role="alert"/ : /role="status"/);
     assert.match(html, tone === "pending" ? /正在提交恢复/ : /只补这一部分/);
   }
+});
+
+test("a missing section is distinguished from an inapplicable section", t => {
+  const f = runtimeFixture(t), report = historicalPartialReport();
+  const view = f.load("lib/analysis-report-view.ts").analysisReportView("analysis.v12", report);
+  Object.assign(view.sections[1], { status: "not_acquired", reason: null });
+  Object.assign(view.sections[2], { status: "not_applicable", reason: "音频素材不适用画面分析", findings: [] });
+  const { reportRecoverySummary } = f.load("lib/analysis-recovery-view.ts");
+  assert.equal(reportRecoverySummary(view), "待补分析：文案、价值与行动（缺少分析所需的材料）。");
 });

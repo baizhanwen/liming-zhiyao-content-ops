@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
+import { navigateWorkbench } from "../lib/workbench-navigation";
 import { Activity, CalendarClock, CheckCheck, ChevronDown, ClipboardList, Handshake, ListFilter, NotebookPen, PencilLine, Plus } from "lucide-react";
 import { loadClientOrganizations, rememberCurrentScope, scopedFetch } from "../lib/client-scope";
 import { readApiError } from "../lib/client-format";
@@ -156,7 +157,6 @@ function TaskBoard({ organizationId, requestedProject, organizationSelector }: {
 }
 
 function OrganizationBoard({ requestedOrg, requestedProject }: { requestedOrg: string; requestedProject: string }) {
-  const router = useRouter();
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [organizationId, setOrganizationId] = useState("");
   const [ready, setReady] = useState(false);
@@ -174,7 +174,7 @@ function OrganizationBoard({ requestedOrg, requestedProject }: { requestedOrg: s
   }, [requestedOrg, retry]);
   const selector = organizations.length > 1 && <select className="wp-company" aria-label="公司" value={organizationId} onChange={e => {
     const selected = e.target.value;
-    router.replace("/?organizationId=" + encodeURIComponent(selected));
+    navigateWorkbench("/?organizationId=" + encodeURIComponent(selected), { replace: true });
   }}>{organizations.map(org => <option value={org.id} key={org.id}>{org.name}</option>)}</select>;
   return <section className="work-progress-home" aria-label="工作进度台">
     {ready && organizationId ? <TaskBoard key={organizationId + "/" + requestedProject} organizationId={organizationId} requestedProject={requestedOrg && requestedOrg !== organizationId ? "" : requestedProject} organizationSelector={selector} /> :

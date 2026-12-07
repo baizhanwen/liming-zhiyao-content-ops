@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { Search } from "lucide-react";
 import { FormEvent, useEffect, useState } from "react";
 import { preferredOrganizationId, rememberCurrentScope, scopedFetch } from "../lib/client-scope";

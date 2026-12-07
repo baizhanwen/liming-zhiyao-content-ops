@@ -214,13 +214,13 @@ function coverCandidates(video: RecordValue) {
   return Array.from(urls);
 }
 
-async function fetchTikHubWork(input: Input, fetcher: Fetcher) {
+async function fetchTikHubWork(input: Input, fetcher: Fetcher, timeoutMs?: number) {
   const { id, shareUrl } = douyinLookupTarget(input);
   const apiKey = input.apiKey.trim();
   if (!apiKey) throw new TikHubError("keyMissing");
   const data = id
-    ? await apiData("app/v3/fetch_one_video_v2", { aweme_id: id }, apiKey, fetcher)
-    : await apiData("app/v3/fetch_one_video_by_share_url", { share_url: shareUrl! }, apiKey, fetcher);
+    ? await apiData("app/v3/fetch_one_video_v2", { aweme_id: id }, apiKey, fetcher, timeoutMs)
+    : await apiData("app/v3/fetch_one_video_by_share_url", { share_url: shareUrl! }, apiKey, fetcher, timeoutMs);
   if (data.status_code !== undefined && data.status_code !== 0) throw apiFailure(404);
   const candidates = Array.isArray(data.aweme_list) ? data.aweme_list
     : Array.isArray(data.aweme_details) ? data.aweme_details : [data.aweme_detail ?? data];
@@ -230,7 +230,59 @@ async function fetchTikHubWork(input: Input, fetcher: Fetcher) {
   const author = record(work.author);
   const authorSecUid = isDouyinAuthorSecUid(author.sec_uid) ? author.sec_uid : null;
   const authorUid = isDouyinAuthorUid(author.uid) ? author.uid : null;
-  return { work, identity: { platformWorkId: work.aweme_id as string, authorName: text(author.nickname, 300), authorSecUid, authorUid } };
+  return { work, filtered: Boolean(Array.isArray(data.filter_list) && data.filter_list.length || data.filter_detail && Object.keys(record(data.filter_detail)).length),
+    identity: { platformWorkId: work.aweme_id as string, authorName: text(author.nickname, 300), authorSecUid, authorUid } };
+}
+
+// Only browser-playable CDN media paths. In particular, a share page, API
+// redirect or download URL must never be handed to the video element.
+const playbackQueryFields = new Set([
+  "a", "br", "bt", "btag", "cc", "cd", "cr", "cs", "cv", "dr", "ds", "dy_q", "expire", "expires", "feature_id",
+  "ft", "l", "lr", "mime_type", "qs", "rc", "shcp", "shp", "sign", "signature", "vr",
+]);
+
+function playbackAddress(value: unknown, apiKey: string): string | null {
+  if (typeof value !== "string" || value.length > 8192) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.port || url.username || url.password || url.hash
+        || !url.hostname.endsWith(".douyinvod.com")
+        || !/^\/(?:[\w.~-]+\/){0,4}video\/tos\/(?:[\w.~-]+\/)+[\w.~-]+$/.test(url.pathname)) return null;
+    for (const [name, parameter] of url.searchParams) {
+      if (!playbackQueryFields.has(name)
+          || parameter.includes(apiKey) || /(?:https?:\/\/|Bearer\s|sessionid=)/i.test(parameter)) return null;
+    }
+    if (decodeURIComponent(url.pathname).includes(apiKey)) return null;
+    return url.href;
+  } catch { return null; }
+}
+
+const unrestrictedFlag = (value: unknown) => value === false || value === 0 || value === "0";
+
+export async function fetchTikHubPlayback(input: Input & { durationMs: number }, fetcher: Fetcher = fetch) {
+  if (!idString(input.platformWorkId) || !Number.isSafeInteger(input.durationMs) || input.durationMs <= 0) return null;
+  const { work, filtered } = await fetchTikHubWork(input, fetcher, 2500);
+  const status = record(work.status), video = record(work.video);
+  const privacy = [status.private_status, status.is_private, work.is_private].filter(v => v != null);
+  if (filtered || !privacy.length || !privacy.every(unrestrictedFlag) || !unrestrictedFlag(status.is_delete)
+      || [status.is_prohibited, status.is_blocked, work.is_prohibited, work.is_preview, work.is_paid_content,
+        record(work.charge_info).is_charge_material, record(work.series_paid_info).series_paid_status,
+        video.is_drm_source].some(flag => flag != null && !unrestrictedFlag(flag))
+      || (Array.isArray(work.images) && work.images.length > 0)
+      || (status.allow_share != null && ![true, 1, "1"].includes(status.allow_share as boolean | number | string))) return null;
+  const duration = count(video.duration);
+  if (!duration || Math.abs(duration - input.durationMs) > 1000) return null;
+  const renditions = Array.isArray(video.bit_rate) ? video.bit_rate.map(record)
+    .filter(row => (row.is_h265 === 0 || row.codec_type === "h264") && !row.is_bytevc1).map(row => row.play_addr) : [];
+  for (const address of [video.play_addr_h264, ...renditions, video.play_addr]) {
+    const candidates = record(address).url_list;
+    if (!Array.isArray(candidates)) continue;
+    for (const item of candidates) {
+      const url = playbackAddress(item, input.apiKey.trim());
+      if (url) return url;
+    }
+  }
+  return null;
 }
 
 export async function fetchTikHubWorkAuthor(input: Input, fetcher: Fetcher = fetch): Promise<TikHubWorkAuthor> {

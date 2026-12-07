@@ -5,7 +5,7 @@ import type { ModelServiceStatus as ModelServiceState } from "../lib/model-servi
 
 import { scopedFetch, rememberCurrentScope } from "../lib/client-scope";
 
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { FormEvent, useEffect, useState } from "react";
 import { ModuleHeader } from "./ModuleHeader";
 import { AppShell } from "./AppShell";

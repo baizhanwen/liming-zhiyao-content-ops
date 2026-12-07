@@ -64,6 +64,40 @@ class LanWorkerTests(unittest.TestCase):
         self.assertEqual(len({item[1] for item in client.completions}), 1)
         self.assertEqual(client.failures, [])
 
+    def test_invalid_completion_keeps_checkpoint_and_allows_next_job(self):
+        class RejectedResultClient(Client):
+            def claim(self):
+                self.claims += 1
+                if self.claims == 1:
+                    return self.job
+                if self.failures:
+                    return replace(self.job, id="job-2", video_id="video-2", checkpoint=None, checkpoint_stage=None)
+                return None
+
+            def complete(self, job, result_key, result):
+                super().complete(job, result_key, result)
+                if job.id == "job-1":
+                    raise AnalyzerApiError(400, "INVALID_ANALYSIS_RESULT", "synthetic rejected payload")
+
+        client = RejectedResultClient()
+        checkpoint = {"unified_progress": {"modules": {"visual": {"status": "completed"}}}}
+        client.job = replace(client.job, checkpoint=checkpoint, checkpoint_stage="evidence_ready")
+        processed = []
+
+        def processor(job, _heartbeat):
+            processed.append(job.id)
+            return AnalysisResult("analysis.v12", {})
+
+        run_forever(client, processor, idle_seconds=0, stop=lambda: client.claims == 2)
+        self.assertEqual(processed, ["job-1", "job-2"])
+        self.assertEqual([job.id for job, _, _ in client.completions], processed)
+        self.assertEqual(len(client.failures), 1)
+        failed_job, key, code, message, _stage, _progress = client.failures[0]
+        self.assertEqual(failed_job.checkpoint, checkpoint)
+        self.assertEqual(key, client.completions[0][1])
+        self.assertEqual(code, "INVALID_ANALYSIS_RESULT")
+        self.assertNotIn("synthetic rejected payload", message)
+
     def test_an_unavailable_source_does_not_restart_the_shared_worker(self):
         class MissingSourceClient(Client):
             def claim(self):

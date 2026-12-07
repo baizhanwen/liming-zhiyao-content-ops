@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { useSearchParams } from "next/navigation";
 import { ArrowLeftRight } from "lucide-react";
 import type { EChartsCoreOption } from "echarts/core";

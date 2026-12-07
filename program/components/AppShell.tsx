@@ -1,10 +1,9 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { createContext, startTransition, useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import { createContext, useEffect, useRef, useState } from "react";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { useSearchParams } from "next/navigation";
-import { navigateClientSide } from "vinext/shims/navigation";
 import { Bell, BookOpenText, ChartNoAxesCombined, ChevronDown, ClipboardCheck, FilePenLine, FolderOpen, Images, LayoutDashboard, LogOut, Menu, Search, Settings, ShoppingBag, UsersRound, X } from "lucide-react";
 import { preferredOrganizationId, preferredProjectId, scopeChangeEvent } from "../lib/client-scope";
 import { deliveryPlan, type DeliveryFeature } from "../lib/delivery-entitlements";
@@ -235,27 +234,17 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
       setSignOutError("暂时无法确认退出结果，请重试。");
     }
   }
-  function openModule(href: string) {
-    const target = { path: pathname(href) };
-    setMenuOpen(false);
-    setPendingModule(target);
-    // Start the router in click order, even while the first destination is loading.
-    startTransition(() => {
-      void navigateClientSide(href, "push", true, true).finally(() => {
-        setPendingModule(current => current === target ? null : current);
-      });
-    });
-  }
-
   function navigationLink({ href, label, icon: Icon }: NavigationItem) {
     const linkHref = href === "/" ? href : scopedNavigationHref(href, scope);
     const isCurrent = currentPath === href;
     const isPending = pendingModule?.path === href;
     const selected = pendingModule ? isPending : isCurrent;
+    const target = { path: href };
     const link = (
       <Link key={href} className={selected ? "nav-item active" : "nav-item"} href={linkHref} aria-label={label} title={label}
         aria-current={isCurrent ? "page" : undefined} aria-busy={isPending || undefined} data-no-feedback
-        onNavigate={event => { event.preventDefault(); openModule(linkHref); }}>
+        onNavigationStart={() => { setMenuOpen(false); setPendingModule(target); }}
+        onNavigationEnd={() => setPendingModule(current => current === target ? null : current)}>
         <Icon className="nav-icon" aria-hidden="true" /><strong>{label}</strong>
       </Link>
     );

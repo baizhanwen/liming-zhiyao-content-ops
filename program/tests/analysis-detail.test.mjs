@@ -7,10 +7,11 @@ test("analysis detail re-checks project access and scopes every result query", a
   assert.match(route, /getProjectAccess/);
   assert.match(route, /v\.id = \? AND v\.organization_id = \? AND v\.project_id = \?/);
   assert.match(route, /video_transcripts WHERE organization_id = \? AND project_id = \? AND video_id = \?/);
-  assert.match(route, /video_analyses WHERE organization_id = \? AND project_id = \? AND video_id = \?/);
+  assert.match(route, /video_analyses\s+WHERE organization_id = \? AND project_id = \? AND video_id = \?/);
   assert.match(route, /SELECT id, analysis_job_id, schema_version/);
   assert.match(route, /SELECT id, analysis_job_id, kind/);
-  assert.match(route, /created_at DESC(?:, rowid DESC)? LIMIT 8/);
+  assert.match(route, /created_at DESC, rowid DESC/);
+  assert.match(route, /ORDER BY \$\{analysisOrder\} LIMIT 8/);
   assert.match(route, /CASE WHEN id = \? THEN 0 ELSE 1 END/);
   assert.match(route, /analyses: analysisVersions/);
   assert.match(route, /analysis_job_events WHERE organization_id = \? AND project_id = \? AND video_id = \?/);
@@ -38,7 +39,8 @@ test("detail uses one unified report body with a real local-media seek and expli
     readFile(new URL("../components/AnalysisWorkspace.tsx", import.meta.url), "utf8"),
     readFile(new URL("../components/AnalysisDetail.tsx", import.meta.url), "utf8"),
   ]);
-  assert.match(workspace, /查看结果/);
+  assert.match(workspace, /<a href=\{detailHref\}>查看结果<\/a>/);
+  assert.match(detail, /<a href=\{backLink\}>← /);
   assert.match(detail, /\.currentTime\s*=/);
   assert.match(detail, /UnifiedReportContent/);
   assert.match(detail, /!view\.invalid/);

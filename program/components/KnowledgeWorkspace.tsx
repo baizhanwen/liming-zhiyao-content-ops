@@ -4,7 +4,7 @@ import { readApiError as readError, formatClientDate } from "../lib/client-forma
 
 
 import { ChangeEvent, FormEvent, useCallback, useEffect, useState } from "react";
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { AlertTriangle, Archive, Check, Database, Download, FileSearch, FileSpreadsheet, History, Lightbulb, PencilLine, Save, Search, UploadCloud, Video, Workflow } from "lucide-react";
 import { scopedFetch } from "../lib/client-scope";
 import { AUTHORIZED_METHOD_LIBRARY_VISIBLE, spaceProjectStatus, type SpaceTab } from "../lib/space-navigation";

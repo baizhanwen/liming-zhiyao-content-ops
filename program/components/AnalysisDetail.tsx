@@ -1,13 +1,16 @@
 "use client";
 import { SplitWorkspace } from "./SplitWorkspace";
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { scopedFetch, rememberCurrentScope } from "../lib/client-scope";
 import { readApiError, formatClientDate } from "../lib/client-format";
 import { analysisReportView, editableReportSegments, reportModuleNames, unifiedReportMarkdown } from "../lib/analysis-report-view";
-import { manuscriptAssetForVersion, prefersStoredManuscript, scriptCaptions, manuscriptParagraphs } from "../lib/manuscript-view";
+import { manuscriptAssetForVersion, prefersStoredManuscript, manuscriptParagraphs } from "../lib/manuscript-view";
+import { simplifiedManuscriptCaptions, simplifiedManuscriptParagraphs } from "../lib/manuscript-presentation";
 import { ManuscriptCard, useManuscriptAsset } from "./ExtractedManuscript";
 import { ModuleHeader } from "./ModuleHeader";
+import { AnalysisVideoPlayer } from "./AnalysisVideoPlayer";
+import type { AnalysisVideoPlayback } from "../lib/analysis-video-playback";
 import { UnifiedReportContent } from "./UnifiedReportContent";
 import { contentMetricRows, contentTimeLabel } from "../lib/content-analysis-presentation";
 import { type UnifiedModuleKey } from "../lib/unified-report";
@@ -21,20 +24,21 @@ import { analysisExecutionModeLabels, normalizeAnalysisExecutionMode, type Analy
 import { AnalysisExecutionModeSelect } from "./AnalysisExecutionModeSelect";
 import { AnalysisCollectionModeSelect } from "./AnalysisCollectionModeSelect";
 import type { AnalysisCollectionMode } from "../lib/analysis-collection-mode";
-import { reportRecoverySummary, type ModuleRecoveryFeedback } from "../lib/analysis-recovery-view";
+import { missingReportSections, reportRecoverySummary, type ModuleRecoveryFeedback } from "../lib/analysis-recovery-view";
 import { structureDraftHref } from "../lib/studio-links";
 import { VideoPlatformMetadata, useVideoCover, type VideoPlatformInfo, type VideoMetricSnapshot } from "./VideoPlatformMetadata";
 import type { PlatformComments } from "../lib/video-platform-comments";
 import "./analysis-cleanup.css";
 
-type Analysis = { id: string; schema_version: string; analysis_job_id: string | null; report: unknown; created_at: string; model_name: string | null };
+type AnalysisVersion = { id: string; schema_version: string; created_at: string };
+type Analysis = AnalysisVersion & { analysis_job_id: string | null; report: unknown; model_name: string | null };
 type Job = { id: string; status: string; progress: number; current_stage: string | null; error_code?: string | null; error_message?: string | null; analysis_profile: string; visual_analysis_mode?: VisualAnalysisMode; visual_sampling_level?: VisualSamplingLevel | null; execution_mode?: AnalysisExecutionMode; collection_mode?: AnalysisCollectionMode; module_retry?: { available: boolean; failedModuleKeys: string[] } };
 type RawSegment = { startMs: number; endMs: number; text: string };
 type Detail = {
-  video: VideoPlatformInfo & { source_type?: string; id: string; title: string | null; filename: string | null; source_url: string | null; media_url: string | null; content_type: string | null; is_shared_reference?: boolean; media_binding?: string };
+  video: VideoPlatformInfo & { source_type?: string; id: string; title: string | null; filename: string | null; source_url: string | null; media_url: string | null; playback_source_url?: string | null; content_type: string | null; is_shared_reference?: boolean; media_binding?: string };
   metrics?: VideoMetricSnapshot[];
   platform_comments?: PlatformComments | null;
-  job: Job | null; latestJob?: Job | null; analysis: Analysis | null; analyses?: Analysis[];
+  job: Job | null; latestJob?: Job | null; analysis: Analysis | null; analyses?: AnalysisVersion[];
   transcript: { full_text: string; language: string; segments: unknown; created_at: string; source: string } | null;
   original_asr_segments?: unknown;
   assets: Array<{ id: string; analysis_job_id: string | null; kind: string; url: string; filename: string; created_at: string }>;
@@ -87,6 +91,7 @@ export function AnalysisDetail({ videoId, organizationId, projectId, libraryEntr
   const [collectionModeSelection, setCollectionModeSelection] = useState<{ scope: string; value: AnalysisCollectionMode } | null>(null);
   const [moduleFeedback, setModuleFeedback] = useState<(ModuleRecoveryFeedback & { scope: string }) | null>(null);
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null), seekRef = useRef<number | null>(null);
+  const videoPlayback = useRef<AnalysisVideoPlayback | null>(null);
   const generation = useRef(0);
   const requestUrl = useMemo(() => {
     const params = new URLSearchParams({ organizationId, projectId });
@@ -140,15 +145,28 @@ export function AnalysisDetail({ videoId, organizationId, projectId, libraryEntr
   const manuscript = (preferStored || savedBackup) && stored
     ? { basis: stored.source === "manual" ? "manual" as const : "audio" as const, segments: storedRows, originals: asrBeforeEdit }
     : asset.result?.data ?? null;
+  const manuscriptSegments = manuscript?.segments;
   const hasManuscript = Boolean(preferStored || manuscriptAsset);
-  const view = useMemo(() => analysis ? analysisReportView(analysis.schema_version, analysis.report) : null, [analysis]);
+  const view = useMemo(() => {
+    if (!analysis) return null;
+    const report = analysisReportView(analysis.schema_version, analysis.report);
+    return { ...report, script: simplifiedManuscriptParagraphs(report.script) };
+  }, [analysis]);
   const reportOriginal = useMemo(() => view?.unified?.canonical.segments.map(row => ({ startMs: row.start_ms, endMs: row.end_ms, text: row.original_text })) ?? storedRows, [view, storedRows]);
   const sourceSegments = asset.result?.data?.basis === "audio" ? asset.result.data.originals
     : asrBeforeEdit.length ? asrBeforeEdit : manuscript?.basis === "audio" ? manuscript.segments : reportOriginal;
-  const editableSegments = hasManuscript ? manuscript?.segments ?? [] : editableReportSegments(view) ?? sourceSegments;
-  const captionRows = hasManuscript ? manuscript?.segments ?? [] :
-    view?.unified && ["completed", "original", "needs_review"].includes(view.unified.canonical.status) ? view.unified.canonical.segments.map(row => ({ startMs: row.start_ms, endMs: row.end_ms, text: view.unified?.version === "unified-report.v2" && "review_status" in row && row.review_status === "needs_review" ? `【待核对】${row.original_text}` : row.text })) : sourceSegments;
-  const captionTrack = scriptCaptions(captionRows);
+  const editableSegments = hasManuscript ? manuscriptSegments ?? [] : editableReportSegments(view) ?? sourceSegments;
+  const captionTrack = useMemo(() => {
+    const unified = view?.unified;
+    const rows = hasManuscript ? manuscriptSegments ?? [] :
+      unified && ["completed", "original", "needs_review"].includes(unified.canonical.status) ? unified.canonical.segments.map(row => ({
+        startMs: row.start_ms, endMs: row.end_ms,
+        text: unified.version === "unified-report.v2" && "review_status" in row && row.review_status === "needs_review"
+          ? `【待核对】${row.original_text}` : row.text,
+      })) : sourceSegments;
+    return simplifiedManuscriptCaptions(rows);
+  }, [hasManuscript, manuscriptSegments, sourceSegments, view]);
+  const paragraphs = useMemo(() => manuscriptSegments ? simplifiedManuscriptParagraphs(manuscriptParagraphs(manuscriptSegments)) : [], [manuscriptSegments]);
   const visibleOriginal = sourceSegments.filter(row => !query.trim() || row.text.toLocaleLowerCase("zh-CN").includes(query.trim().toLocaleLowerCase("zh-CN")));
   const title = detail?.video.title || detail?.video.filename || "视频分析";
   const heading = title.replace(/\s+#[^\s#]+.*$/u, "").replace(/\s*-\s*抖音\s*$/u, "").trim() || title;
@@ -157,6 +175,10 @@ export function AnalysisDetail({ videoId, organizationId, projectId, libraryEntr
   const canRetry = Boolean(detail?.canWrite && detail.job?.module_retry?.available && !running);
   const canEdit = Boolean(detail?.canWrite && !detail.video.is_shared_reference && !running);
   const recoverySummary = analysis?.analysis_job_id === latestJob?.id ? reportRecoverySummary(view) : null;
+  const missingSections = missingReportSections(view);
+  const reportGenerated = Boolean(view?.unified && !missingSections.length);
+  const reportStatusLabel = !analysis ? "等待报告" : view?.invalid ? "报告无法读取" : view?.legacy ? "历史报告"
+    : reportGenerated ? "报告已生成" : "部分结果可用";
   const visibleModuleFeedback = moduleFeedback?.scope === requestUrl && moduleFeedback.tone !== "success" ? moduleFeedback : undefined;
 
   async function refreshMetadata() {
@@ -180,12 +202,22 @@ export function AnalysisDetail({ videoId, organizationId, projectId, libraryEntr
       setAction("");
     }
   }
+  const originPlaybackUrl = selectedId ? null : detail?.video.playback_source_url ?? null;
+  const hasPlayableMedia = Boolean(detail?.video.media_url || originPlaybackUrl);
   function locate(milliseconds: number) {
-    if (!detail?.video.media_url) return;
-    const seconds = Math.max(0, milliseconds / 1000); seekRef.current = seconds;
+    if (!hasPlayableMedia) return;
+    const seconds = Math.max(0, milliseconds / 1000);
+    if (videoPlayback.current) {
+      videoPlayback.current.start(seconds);
+      mediaRef.current?.scrollIntoView({ behavior: "instant", block: "nearest" });
+      return;
+    }
+    seekRef.current = seconds;
     const player = mediaRef.current;
-    if (player && player.readyState > 0) { player.currentTime = seconds; seekRef.current = null; void player.play().catch(() => {}); }
-    player?.scrollIntoView({ behavior: "instant", block: "nearest" });
+    if (!player) return;
+    if (player.readyState > 0) { player.currentTime = seconds; seekRef.current = null; }
+    void player.play().catch(() => {});
+    player.scrollIntoView({ behavior: "instant", block: "nearest" });
   }
   function loadedMetadata() {
     if (mediaRef.current && seekRef.current !== null) { mediaRef.current.currentTime = seekRef.current; seekRef.current = null; }
@@ -295,7 +327,6 @@ export function AnalysisDetail({ videoId, organizationId, projectId, libraryEntr
     }
   }
 
-  const paragraphs = manuscript ? manuscriptParagraphs(manuscript.segments) : [];
   const backLink = `/analysis?${new URLSearchParams({ view: sourceView, organizationId, projectId })}`;
   const currentManuscript = hasManuscript ? <ManuscriptCard canCopy={paragraphs.length > 0} onCopy={async () => {
     try { await copyText(paragraphs.join("\n\n")); setNotice("口播稿已复制。"); }
@@ -306,24 +337,27 @@ export function AnalysisDetail({ videoId, organizationId, projectId, libraryEntr
       : <p role="status">正在读取口播稿…</p>}
   </ManuscriptCard> : undefined;
   if (!detail && (loading || snapshot?.url !== requestUrl && !error)) return <><ModuleHeader title="视频分析" /><div className="management-state" role="status">正在载入报告…</div></>;
-  if (!detail) return <><ModuleHeader title="视频分析" /><div className="management-state error-state" role="alert"><strong>报告暂时无法读取</strong><p>{error}</p><button type="button" onClick={() => void load()}>重新读取</button> <Link href={backLink}>返回{sourceViewLabels[sourceView]}</Link></div></>;
+  if (!detail) return <><ModuleHeader title="视频分析" /><div className="management-state error-state" role="alert"><strong>报告暂时无法读取</strong><p>{error}</p><button type="button" onClick={() => void load()}>重新读取</button> <a href={backLink}>返回{sourceViewLabels[sourceView]}</a></div></>;
   return <>
     <ModuleHeader title={heading} titleHint={title} />
     <div className="unified-analysis-page">
     <div className="report-page-header">
       <div className="report-version-line">
-        <Link href={backLink}>← {sourceViewLabels[sourceView]}</Link>
-        <span className={`report-status ${view?.complete && !view.reviews.length ? "complete" : "partial"}`}>{!analysis ? "等待报告" : view?.legacy ? "历史报告" : view?.complete ? view.reviews.length ? `分析完成，${view.reviews.length}处口播待核对` : "分析已完成" : "部分结果可用"}</span>{analysis && <time>{formatClientDate(analysis.created_at)}</time>}{(analysis || detail.job) && <span className="report-visual-mode">{visualAnalysisModeLabels[reportVisualMode]}</span>}{(analysis || detail.job) && <span className="report-sampling-level">{reportSamplingLevel ? `画面档位：${visualSamplingLevelLabels[reportSamplingLevel]}` : "历史采样"}</span>}{(analysis || detail.job) && <span className="report-execution-mode">{analysisExecutionModeLabels[reportExecutionMode]}</span>}{versions.length > 1 && <label>报告版本<select aria-label="报告版本" value={selectedId || analysis?.id || ""} disabled={Boolean(action)} onChange={event => { setEditing(false); setNotice(""); setSelectedId(event.target.value); }}>{versions.map(row => <option key={row.id} value={row.id}>{formatClientDate(row.created_at)} · {["analysis.v11", "analysis.v12"].includes(row.schema_version) ? "新版分析" : "历史报告"}</option>)}</select></label>}{selectedId && <button type="button" disabled={Boolean(action)} onClick={() => { setEditing(false); setNotice(""); setSelectedId(""); }}>查看最新</button>}
+        <a href={backLink}>← {sourceViewLabels[sourceView]}</a>
+        <span className={`report-status ${reportGenerated ? "complete" : "partial"}`}>{reportStatusLabel}</span>{analysis && <time>{formatClientDate(analysis.created_at)}</time>}{(analysis || detail.job) && <span className="report-visual-mode">{visualAnalysisModeLabels[reportVisualMode]}</span>}{(analysis || detail.job) && <span className="report-sampling-level">{reportSamplingLevel ? `画面档位：${visualSamplingLevelLabels[reportSamplingLevel]}` : "历史采样"}</span>}{(analysis || detail.job) && <span className="report-execution-mode">{analysisExecutionModeLabels[reportExecutionMode]}</span>}{versions.length > 1 && <label>报告版本<select aria-label="报告版本" value={selectedId || analysis?.id || ""} disabled={Boolean(action)} onChange={event => { setEditing(false); setNotice(""); setSelectedId(event.target.value); }}>{versions.map(row => <option key={row.id} value={row.id}>{formatClientDate(row.created_at)} · {["analysis.v11", "analysis.v12"].includes(row.schema_version) ? "新版分析" : "历史报告"}</option>)}</select></label>}{selectedId && <button type="button" disabled={Boolean(action)} onClick={() => { setEditing(false); setNotice(""); setSelectedId(""); }}>查看最新</button>}
       </div>
       <div className="report-primary-actions">{analysis && (detail.canCreateFromStructure ?? detail.canWrite) && <a className="primary-button" href={structureDraftHref({ organizationId, projectId, videoId, analysisId: analysis.id, libraryEntryId })}>用这个结构写文案</a>}<a className="secondary-button" href="#report-script">查看口播稿</a>{canEdit && <button type="button" disabled={Boolean(action)} onClick={() => void extractManuscript()}>仅提取口播稿</button>}<button type="button" disabled={!view || Boolean(action) || (hasManuscript && !manuscript)} onClick={exportMarkdown}>导出报告</button><button type="button" disabled={!detail || Boolean(action)} onClick={() => void exportJson()}>{action === "export-json" ? "正在导出…" : "导出 JSON"}</button></div>
     </div>
     {notice && <div className="report-notice" role="status">{notice}</div>}{error && <div className="inline-alert" role="alert">{error}</div>}
-    {recoverySummary && <div className="report-recovery-summary" role="status"><p>{recoverySummary}</p>{canRetry && <p>可在未完成部分点击“只补这一部分”，复用已有取证与未受影响结果。</p>}</div>}{latestJob?.status === "failed" && (!recoverySummary || latestJob.error_code !== "ANALYSIS_PARTIAL") && <div className="inline-alert" role="alert">{latestJob.error_message || "最近一次任务执行失败。"}</div>}
+    {recoverySummary && <div className="report-recovery-summary" role="status"><p>{recoverySummary}</p>{canRetry && missingSections.some(section => failedKeys.includes(section.key)) && <p>可在未完成部分点击“只补这一部分”，复用已有取证与未受影响结果。</p>}</div>}{latestJob?.status === "failed" && (!recoverySummary || latestJob.error_code !== "ANALYSIS_PARTIAL") && <div className="inline-alert" role="alert">{latestJob.error_message || "最近一次任务执行失败。"}</div>}
     {running && <div className="report-running" role="status"><span className="report-running-dot" /><strong>{latestJob?.current_stage || "正在分析"}</strong><span>{latestJob?.progress ?? 0}%</span><button type="button" onClick={() => void load()}>刷新</button></div>}
     {view?.invalid && <div className="inline-alert" role="alert">这份报告没有完整通过格式检查。请查看原稿或重试未完成的部分。</div>}
     <SplitWorkspace className="report-workspace">
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users can focus and scroll the media pane independently. */}
-      <aside className="report-source-column" id="report-media" aria-label="视频资料与作品数据" tabIndex={0}><div className="report-player">{detail.video.media_url ? detail.video.content_type?.startsWith("audio/") ? <audio ref={node => { mediaRef.current = node; }} controls preload="metadata" src={detail.video.media_url} onLoadedMetadata={loadedMetadata}><track kind="captions" srcLang="zh" label="中文" src={captionTrack} /></audio> : <video ref={node => { mediaRef.current = node; }} controls preload="metadata" src={detail.video.media_url} poster={coverState.cover?.url} onLoadedMetadata={loadedMetadata}><track kind="captions" srcLang="zh" label="中文" src={captionTrack} /></video> : <div className="report-source-link"><strong>原视频</strong>{detail.video.source_url ? <a href={detail.video.source_url} target="_blank" rel="noreferrer">打开原平台查看 ↗</a> : <span>暂时没有可播放的原片</span>}</div>}</div>{detail.video.media_binding === "video" && selectedId && <small className="report-source-note">播放此素材保存的原片，当前历史版本没有独立原片副本。</small>}{view?.content && <dl className="report-media-facts">{contentMetricRows(view.content).filter(([label]) => ["原始时长", "显示画幅", "转写有效字符", "检测切换次数"].includes(label)).filter(([, value]) => value !== "未取得" && value !== "无法判断").map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
+      <aside className="report-source-column" id="report-media" aria-label="视频资料与作品数据" tabIndex={0}><div className="report-player">{hasPlayableMedia ? detail.video.media_url && detail.video.content_type?.startsWith("audio/") ? <audio ref={node => { mediaRef.current = node; }} controls preload="metadata" src={detail.video.media_url} onLoadedMetadata={loadedMetadata}><track kind="captions" srcLang="zh" label="中文" src={captionTrack} /></audio> : <AnalysisVideoPlayer
+        key={JSON.stringify([requestUrl, detail.video.media_url, originPlaybackUrl])} archiveUrl={detail.video.media_url}
+        resolverUrl={originPlaybackUrl} poster={coverState.cover?.url} captions={captionTrack} mediaRef={mediaRef} playbackRef={videoPlayback}
+      /> : <div className="report-source-link"><strong>原视频</strong>{detail.video.source_url ? <a href={detail.video.source_url} target="_blank" rel="noreferrer">打开原平台查看 ↗</a> : <span>暂时没有可播放的原片</span>}</div>}</div>{detail.video.media_binding === "video" && selectedId && <small className="report-source-note">播放此素材保存的原片，当前历史版本没有独立原片副本。</small>}{view?.content && <dl className="report-media-facts">{contentMetricRows(view.content).filter(([label]) => ["原始时长", "显示画幅", "转写有效字符", "检测切换次数"].includes(label)).filter(([, value]) => value !== "未取得" && value !== "无法判断").map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
       {(isUrlSource || Boolean(detail.metrics?.length)) && <VideoPlatformMetadata
         video={detail.video} snapshots={detail.metrics ?? []} coverState={coverState}
         platformComments={isUrlSource && detail.video.platform === "douyin" ? detail.platform_comments : null}
@@ -332,11 +366,11 @@ export function AnalysisDetail({ videoId, organizationId, projectId, libraryEntr
       <nav className="report-section-nav" aria-label="报告内容">{(view?.unified?.version === "unified-report.v1" && view.unified.canonical.status === "failed" ? [] : Object.entries(reportModuleNames)).map(([key, name]) => <a key={key} href={`#report-${key}`}>{name}</a>)}<a href="#report-script">完整口播稿</a></nav>
       {canEdit && <details className="report-rerun"><summary>重新分析</summary>{isUrlSource && <><AnalysisCollectionModeSelect value={collectionMode} onChange={value => setCollectionModeSelection({ scope: requestUrl, value })} disabled={Boolean(action)} />{collectionMode === "cookie" && <p>使用当前公司的 Cookie。需要上传或更新时，<Link href={`/analysis?organizationId=${encodeURIComponent(organizationId)}&projectId=${encodeURIComponent(projectId)}`}>前往视频分析页管理</Link>。</p>}</>}<label>分析档位<select value={profile} onChange={event => setProfile(event.target.value as AnalysisProfile)}><option value="standard">标准模式</option><option value="max">最高能力</option></select></label><VisualAnalysisModeSelect value={visualAnalysisMode} onChange={value => setVisualModeSelection({ scope: requestUrl, value })} disabled={Boolean(action)} /><VisualSamplingLevelSelect value={visualSamplingLevel} onChange={value => setSamplingLevelSelection({ scope: requestUrl, value })} disabled={Boolean(action)} /><AnalysisExecutionModeSelect value={executionMode} onChange={value => setExecutionModeSelection({ scope: requestUrl, value })} disabled={Boolean(action)} /><p>会保留原报告，并按当前材料创建新的分析。更换画面方式或档位会重新取得画面依据；仅重试失败模块时保留原方式、档位与处理方式。</p><button type="button" className="primary-button" disabled={Boolean(action)} onClick={() => void reanalyze()}>{action === "reanalyze" ? "正在创建…" : "创建新分析"}</button></details>}</aside>
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Allow keyboard scrolling of the independently scrollable report. */}
-      <main className="report-content-column" aria-label="分析报告与口播稿" tabIndex={0}>{view && !view.invalid ? <UnifiedReportContent manuscript={currentManuscript} view={view} assets={detail.assets} canLocate={Boolean(detail.video.media_url)} onLocate={locate} onCopyScript={() => void copyScript()} canCopyScript={Boolean(view.script.length && ["completed", "original", "needs_review", "historical"].includes(view.scriptStatus))} failedModuleKeys={failedKeys} retryFeedback={visibleModuleFeedback} onRetry={canRetry ? (key, ids) => void retryModule(key, ids) : undefined} busy={Boolean(action)} /> : currentManuscript ?? (!running && <div className="report-empty"><h2>尚无可展示的分析</h2><p>原稿与素材仍保留，可以创建新的分析。</p></div>)}
+      <main className="report-content-column" aria-label="分析报告与口播稿" tabIndex={0}>{view && !view.invalid ? <UnifiedReportContent manuscript={currentManuscript} view={view} assets={detail.assets} canLocate={hasPlayableMedia} onLocate={locate} onCopyScript={() => void copyScript()} canCopyScript={Boolean(view.script.length && ["completed", "original", "needs_review", "historical"].includes(view.scriptStatus))} failedModuleKeys={failedKeys} retryFeedback={visibleModuleFeedback} onRetry={canRetry ? (key, ids) => void retryModule(key, ids) : undefined} busy={Boolean(action)} /> : currentManuscript ?? (!running && <div className="report-empty"><h2>尚无可展示的分析</h2><p>原稿与素材仍保留，可以创建新的分析。</p></div>)}
         {analysis && !detail.video.is_shared_reference && <nav className="report-next-actions" aria-label="分析结果下一步">
           <Link href={`/analysis?organizationId=${encodeURIComponent(organizationId)}&projectId=${encodeURIComponent(projectId)}&view=assets`}>公司素材</Link><Link href={`/analysis?organizationId=${encodeURIComponent(organizationId)}&projectId=${encodeURIComponent(projectId)}&view=benchmark`}>空间对标</Link>
         </nav>}
-        <details className="report-original"><summary>核对原始转写</summary><div className="report-original-tools"><label>查找原文<input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索词句" /></label>{canEdit && !editing && <button type="button" disabled={!editableSegments.length || Boolean(action)} onClick={() => { setDraft(editableSegments.map(row => ({ ...row }))); setEditing(true); }}>人工校正</button>}</div>{editing ? <div className="transcript-editor">{draft.map((row, index) => <label key={index}><span>{contentTimeLabel(row.startMs)}</span><textarea value={row.text} maxLength={2000} onChange={event => setDraft(current => current.map((item, offset) => offset === index ? { ...item, text: event.target.value } : item))} /></label>)}<div className="report-edit-actions"><button type="button" disabled={Boolean(action)} onClick={() => setEditing(false)}>取消</button><button type="button" disabled={Boolean(action)} onClick={() => void saveTranscript(false)}>保存校正版</button><button type="button" disabled={Boolean(action)} onClick={() => void saveTranscript(true)}>保存并重新分析</button></div></div> : <ol>{visibleOriginal.map((row, index) => <li key={index}>{detail.video.media_url ? <button type="button" onClick={() => locate(row.startMs)}>{contentTimeLabel(row.startMs)}</button> : <time>{contentTimeLabel(row.startMs)}</time>}<p>{row.text}</p></li>)}</ol>}</details>
+        <details className="report-original"><summary>核对原始转写</summary><div className="report-original-tools"><label>查找原文<input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索词句" /></label>{canEdit && !editing && <button type="button" disabled={!editableSegments.length || Boolean(action)} onClick={() => { setDraft(editableSegments.map(row => ({ ...row }))); setEditing(true); }}>人工校正</button>}</div>{editing ? <div className="transcript-editor">{draft.map((row, index) => <label key={index}><span>{contentTimeLabel(row.startMs)}</span><textarea value={row.text} maxLength={2000} onChange={event => setDraft(current => current.map((item, offset) => offset === index ? { ...item, text: event.target.value } : item))} /></label>)}<div className="report-edit-actions"><button type="button" disabled={Boolean(action)} onClick={() => setEditing(false)}>取消</button><button type="button" disabled={Boolean(action)} onClick={() => void saveTranscript(false)}>保存校正版</button><button type="button" disabled={Boolean(action)} onClick={() => void saveTranscript(true)}>保存并重新分析</button></div></div> : <ol>{visibleOriginal.map((row, index) => <li key={index}>{hasPlayableMedia ? <button type="button" onClick={() => locate(row.startMs)}>{contentTimeLabel(row.startMs)}</button> : <time>{contentTimeLabel(row.startMs)}</time>}<p>{row.text}</p></li>)}</ol>}</details>
       </main></SplitWorkspace>
     </div>
   </>;

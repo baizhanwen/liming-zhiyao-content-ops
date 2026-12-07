@@ -1,13 +1,19 @@
 """Synthetic v12 integration: no external transport or private video fixtures."""
 import copy
+import json
 from dataclasses import replace
 from unittest.mock import patch
 
+import pytest
+from instructor.core.exceptions import FailedAttempt, InstructorRetryException
+from openai.types.chat import ChatCompletionMessageFunctionToolCall
+from pydantic import ValidationError
 from test_content_provider_integration import LegacyResponse, inputs
 from test_unified_analysis import Ledger, OfflineSdk, payload_of, response_completion
 
 from liming_analyzer.api_client import ClaimedJob
 from liming_analyzer.content_analysis import MODULES
+from liming_analyzer.content_module_protocol import create_compact_response_model
 from liming_analyzer.providers import InstructorStructureAnalyzer
 
 
@@ -72,6 +78,22 @@ def test_one_uncertain_sentence_retains_full_script_and_all_independent_modules(
     assert sum(row['task'].startswith('canonical_') for row in sdk.calls) == 1  # Plain uncertainty cannot benefit from an identical repair question.
 
 
+def test_missing_first_frame_observation_preserves_sections_and_reports_coverage_gap():
+    media, transcript, visuals = review_inputs()
+    first_frame = visuals.keyframes[0].timestamp_ms
+    visuals = replace(visuals, observations=tuple(row for row in visuals.observations if row.start_ms != first_frame))
+
+    result, *_ = run_reviewed(source={'transcript_review_enabled': False}, custom_inputs=(media, transcript, visuals))
+
+    report = result.report['unified_report']
+    content = result.report['content_analysis']
+    assert report['status'] == content['status'] == 'partial'
+    assert all(row['status'] == 'completed' and row['findings'] for row in report['sections'])
+    assert report['validation'] == content['validation'] == {
+        'passed': False, 'issues': ['visual:required_opening_evidence_incomplete'],
+    }
+
+
 def test_length_retry_increases_tokens_and_shares_two_call_review_repair_budget():
     result, sdk, _ledger, _cp = run_reviewed(ReviewedSdk(pending={2}, length=True))
     calls = [row for row in sdk.calls if row['task'].startswith('canonical_')]
@@ -79,6 +101,43 @@ def test_length_retry_increases_tokens_and_shares_two_call_review_repair_budget(
     assert len(calls) == 2
     assert result.report['unified_report']['canonical']['status'] == 'needs_review'
     assert any(row['key'] == 'visual' and row['status'] == 'completed' for row in result.report['unified_report']['sections'])
+
+
+@pytest.mark.parametrize('tool_names', [('CompactContentResponse_visual',), ('unrelated_tool',),
+                                      ('CompactContentResponse_visual', 'CompactContentResponse_visual')])
+def test_visual_length_then_tool_validation_preserves_failure_within_two_call_cap(tool_names):
+    task = 'content_classification:visual'
+    candidate = {'c': [{'d': 99, 's': 1, 'r': 'private-model-candidate'}], 'g': [], 'u': [], 'f': []}
+    response_model = create_compact_response_model('visual')
+    with pytest.raises(ValidationError) as invalid:
+        response_model.model_validate(candidate)
+    completion = response_completion(finish_reason='tool_calls')
+    completion.choices[0].message.content = None
+    completion.choices[0].message.tool_calls = [ChatCompletionMessageFunctionToolCall(
+        id=f'tool-{index}', type='function', function={'name': name, 'arguments': json.dumps(candidate)},
+    ) for index, name in enumerate(tool_names)]
+    error = InstructorRetryException(
+        'private provider message', last_completion=completion, n_attempts=1, total_usage=completion.usage,
+        failed_attempts=[FailedAttempt(1, invalid.value, completion)],
+    )
+    sdk = ReviewedSdk()
+    sdk.failures = {task: ['length', error]}
+    result, sdk, ledger, checkpoints = run_reviewed(sdk)
+
+    assert sdk.attempts[task] == 2
+    assert len([row for row in ledger.events if row['task'] == task and row['status'] == 'failed']) == 2
+    visual = next(row for row in result.report['unified_report']['sections'] if row['key'] == 'visual')
+    assert visual['status'] == 'failed'
+    assert visual['diagnostics']['failure_kind'] == 'schema_invalid'
+    issues = result.report['content_analysis']['module_status']['visual']['validation']['issues']
+    assert 'c.0.d:less_than_equal' in issues
+    if len(tool_names) == 1 and tool_names[0] == response_model.__name__:
+        failed = checkpoints[-1]['failed_modules']['visual']
+        assert failed['candidate'] == candidate
+        assert 'compact_dimension_index' in failed['validation']['issues']
+    else:
+        assert 'visual' not in checkpoints[-1].get('failed_modules', {})
+    assert 'private-model-candidate' not in json.dumps(result.report)
 
 
 def test_cached_pending_is_retained_and_module_retry_does_not_pay_for_canonical():

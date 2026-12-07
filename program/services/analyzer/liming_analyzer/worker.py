@@ -86,6 +86,26 @@ def process_once(client: AnalyzerApiClient, processor: Processor) -> bool:
                 logger.warning("Could not acknowledge released resources: job=%s", job.id)
 
 
+def _deliver_failure(client: AnalyzerApiClient, job: ClaimedJob, result_key: str, error_code: str, error_message: str) -> None:
+    logger.warning("Analysis task failed: job=%s code=%s progress=%s", job.id, error_code, job.progress)
+    # Retry the same receipt so a transient failure cannot leave the next job
+    # blocked until lease expiry. Never rerun the processor to deliver an error.
+    for attempt in range(3):
+        try:
+            client.fail(job, result_key, error_code, error_message[:1000], "分析失败", job.progress)
+            return
+        except AnalyzerApiError as error:
+            if error.status == 409:
+                return
+            if not _is_transient_api_error(error) or attempt == 2:
+                raise
+        except (urllib.error.URLError, OSError):
+            if attempt == 2:
+                raise
+        logger.warning("Retrying failure delivery for job %s with the same result key.", job.id)
+        time.sleep(attempt + 1)
+
+
 def _process_claimed(client: AnalyzerApiClient, processor: Processor, job: ClaimedJob) -> bool:
     current = job
     observations = ProgressObservations()
@@ -103,26 +123,9 @@ def _process_claimed(client: AnalyzerApiClient, processor: Processor, job: Claim
         result: AnalysisResult = processor(job, heartbeat)
     except Exception as error:  # noqa: BLE001 - worker boundary converts failures into job state
         error_code, error_message = classify_worker_error(error)
-        logger.warning("Analysis task failed: job=%s code=%s progress=%s", job.id, error_code, current.progress)
         if error_code in {"MEDIA_PROCESSING_FAILED", "VISUAL_EXTRACTION_FAILED"}:
             logger.warning("Media processing diagnostic: job=%s detail=%s", job.id, error_message[:4000])
-        # Failure delivery releases the task's lease too. Retry the same receipt
-        # after transport/server interruptions instead of leaving the next job
-        # blocked until the previous lease expires. Never rerun the processor.
-        for attempt in range(3):
-            try:
-                client.fail(current, result_key, error_code, error_message[:1000], "分析失败", current.progress)
-                break
-            except AnalyzerApiError as failure_error:
-                if failure_error.status == 409:
-                    return True
-                if not _is_transient_api_error(failure_error) or attempt == 2:
-                    raise
-            except (urllib.error.URLError, OSError):
-                if attempt == 2:
-                    raise
-            logger.warning("Retrying failure delivery for job %s with the same result key.", job.id)
-            time.sleep(attempt + 1)
+        _deliver_failure(client, current, result_key, error_code, error_message)
         return True
     # Reuse the result key after a lost response: the server may already have
     # committed the report. Do not pay for another model run to recover the ACK.
@@ -134,6 +137,11 @@ def _process_claimed(client: AnalyzerApiClient, processor: Processor, job: Claim
         except AnalyzerApiError as error:
             if error.status == 409 or (error.status == 404 and error.code == "JOB_NOT_FOUND"):
                 logger.info("Job %s changed before completion; continuing the queue (%s).", job.id, error.code)
+                return True
+            if error.status == 400 and error.code == "INVALID_ANALYSIS_RESULT":
+                # The completion endpoint rejected this payload before writing.
+                # The failure endpoint releases its lease and keeps the checkpoint.
+                _deliver_failure(client, current, result_key, error.code, "分析报告格式无效或体积超限，结果未能保存。")
                 return True
             if not _is_transient_api_error(error) or attempt == 2:
                 raise

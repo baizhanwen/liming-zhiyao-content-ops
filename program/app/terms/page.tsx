@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { WorkbenchLink as Link } from "../../components/WorkbenchLink";
 import { StandalonePageHeading } from "../../components/StandalonePageHeading";
 
 export default function TermsPage() {

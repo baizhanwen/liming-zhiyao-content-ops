@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from importlib.resources import files
 from typing import Any
 
@@ -16,6 +17,32 @@ RETIRED_DIMENSION_IDS = frozenset(_contract.get("retired_dimension_ids", ()))
 
 def utf16_units(text: str) -> int:
     return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
+def _fits_report_storage(report: Mapping[str, Any]) -> bool:
+    encoded = json.dumps(dict(report), ensure_ascii=False, separators=(",", ":"))
+    return utf16_units(encoded) <= REPORT_MAX_UTF16_UNITS
+
+
+def fit_report_storage(report: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Keep the report and its evidence intact by removing derived detail under storage pressure."""
+    if _fits_report_storage(report):
+        return report
+
+    content = report.get("content_analysis")
+    metrics = content.get("metrics") if isinstance(content, dict) else None
+    statistics = metrics.get("transcript_statistics") if isinstance(metrics, dict) else None
+    if isinstance(statistics, dict) and statistics.get("segments"):
+        # These measurements can be reproduced from the separately saved raw transcript.
+        # Keep the full-video totals and the array required by the report schema.
+        return {
+            **report,
+            "content_analysis": {
+                **content,
+                "metrics": {**metrics, "transcript_statistics": {**statistics, "segments": []}},
+            },
+        }
+    return report
 
 
 def validate_evidence_storage(registry: list[dict[str, Any]]) -> None:

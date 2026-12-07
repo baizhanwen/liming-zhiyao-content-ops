@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowRight, BookOpenText, BrainCircuit, ListChecks } from "lucide-react";
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { useEffect, useState } from "react";
 import { formatClientDate, readApiError } from "../lib/client-format";
 import { preferredOrganizationId, preferredProjectId, rememberCurrentScope } from "../lib/client-scope";

@@ -2,6 +2,7 @@ import { readAnalysisModuleRetryState } from "../../../../lib/analysis-module-re
 import { readVideoPlatformComments } from "../../../../lib/video-platform-comments";
 import { manuscriptAssetForVersion } from "../../../../lib/manuscript-view";
 import { readScopedAnalysisMedia } from "../../../../lib/analysis-media";
+import { readPlaybackArchive } from "../../../../lib/video-playback-source";
 import { canAccessOrganizationVideoLibrary, canWriteProjectAccess, getD1, getOrganizationAccess, getProjectAccess } from "../../../../db/runtime";
 import { apiError, errorResponse } from "../../../../lib/api-response";
 import { summarizeSegmentProgress } from "../../../../lib/analysis-segment-progress";
@@ -11,6 +12,20 @@ import { analysisDiagnosticFilename, buildAnalysisDiagnosticExport } from "../..
 function parseStoredJson(value: string | null) {
   if (!value) return null;
   try { return JSON.parse(value) as unknown; } catch { return null; }
+}
+
+function reportDetailResponse(request: Request, payload: unknown, reportLength: number) {
+  const response = Response.json(payload, { headers: { "Cache-Control": "private, no-store", Vary: "Accept-Encoding" } });
+  if (reportLength < 64 * 1024 || !response.body) return response;
+  const acceptsGzip = request.headers.get("accept-encoding")?.split(",").some(coding => {
+    const [algorithm, ...parameters] = coding.toLowerCase().split(";").map(value => value.trim());
+    const quality = parameters.find(value => /^q\s*=/.test(value));
+    return algorithm === "gzip" && (quality === undefined || Number(quality.split("=")[1]) > 0);
+  });
+  if (!acceptsGzip) return response;
+  response.headers.set("Content-Encoding", "gzip");
+  const init = { headers: response.headers, encodeBody: "manual" as const };
+  return new Response(response.body.pipeThrough(new CompressionStream("gzip")), init);
 }
 
 export async function GET(request: Request, context: { params: Promise<{ videoId: string }> }) {
@@ -66,11 +81,27 @@ export async function GET(request: Request, context: { params: Promise<{ videoId
     }
     if (requestedAnalysisId && !await db.prepare("SELECT id FROM video_analyses WHERE id = ? AND organization_id = ? AND project_id = ? AND video_id = ? LIMIT 1").bind(requestedAnalysisId, organizationId, sourceProjectId, videoId).first()) return apiError("ANALYSIS_NOT_FOUND", "指定的分析版本不存在或不在当前可访问的视频中。", 404);
     const canReadOwnedPerformance = !sharedReference || (Boolean(requestedLibraryEntryId) && projectId === sourceProjectId);
+    const analysisOrder = `${requestedAnalysisId ? "selection_order, " : ""}created_at DESC, rowid DESC`;
     const [platformComments, latestJob, latestTranscript, analyses, metrics, events, assets, ownedPerformance] = await Promise.all([
       readVideoPlatformComments(db, organizationId, sourceProjectId, videoId),
       db.prepare("SELECT id, status, analysis_profile, visual_analysis_mode, visual_sampling_level, execution_mode, collection_mode, progress, current_stage, error_code, error_message, retry_count, checkpoint_stage, checkpoint_json, checkpoint_updated_at, resume_count, created_at, updated_at, completed_at FROM analysis_jobs WHERE organization_id = ? AND project_id = ? AND video_id = ? ORDER BY created_at DESC,rowid DESC LIMIT 1").bind(organizationId, sourceProjectId, videoId).first<Record<string, unknown>>(),
       db.prepare("SELECT id, version, language, source, full_text, segments_json, confidence, created_at, updated_at FROM video_transcripts WHERE organization_id = ? AND project_id = ? AND video_id = ? ORDER BY version DESC LIMIT 1").bind(organizationId, sourceProjectId, videoId).first<{ segments_json: string } & Record<string, unknown>>(),
-      db.prepare(`SELECT id, analysis_job_id, schema_version, report_json, confidence, model_provider, model_name, prompt_version, created_at FROM video_analyses WHERE organization_id = ? AND project_id = ? AND video_id = ? ORDER BY ${requestedAnalysisId ? "CASE WHEN id = ? THEN 0 ELSE 1 END, " : ""}created_at DESC, rowid DESC LIMIT 8`).bind(organizationId, sourceProjectId, videoId, ...(requestedAnalysisId ? [requestedAnalysisId] : [])).all<{ id: string; analysis_job_id: string | null; schema_version: string; created_at: string; report_json: string } & Record<string, unknown>>(),
+      // Select the version window and its report in one snapshot, reading only one report body.
+      db.prepare(`
+        WITH version_history AS (
+          SELECT id, analysis_job_id, schema_version, confidence, model_provider, model_name, prompt_version, created_at, rowid,
+            CASE WHEN id = ? THEN 0 ELSE 1 END AS selection_order
+          FROM video_analyses
+          WHERE organization_id = ? AND project_id = ? AND video_id = ?
+          ORDER BY ${analysisOrder} LIMIT 8
+        )
+        SELECT id, analysis_job_id, schema_version, confidence, model_provider, model_name, prompt_version, created_at,
+          CASE WHEN id = (SELECT id FROM version_history ORDER BY ${analysisOrder} LIMIT 1)
+            THEN (SELECT report_json FROM video_analyses WHERE id = version_history.id)
+          END AS report_json
+        FROM version_history
+        ORDER BY ${analysisOrder}
+      `).bind(requestedAnalysisId, organizationId, sourceProjectId, videoId).all<{ id: string; analysis_job_id: string | null; schema_version: string; created_at: string; report_json: string | null } & Record<string, unknown>>(),
       db.prepare("SELECT source, plays, likes, comments, favorites, shares, followers_gained, collected_at FROM video_metric_snapshots WHERE organization_id = ? AND project_id = ? AND video_id = ? ORDER BY collected_at DESC LIMIT 10").bind(organizationId, sourceProjectId, videoId).all(),
       db.prepare("SELECT event_type, from_status, to_status, progress, details_json, created_at FROM analysis_job_events WHERE organization_id = ? AND project_id = ? AND video_id = ? ORDER BY created_at DESC LIMIT 50").bind(organizationId, sourceProjectId, videoId).all(),
       db.prepare("SELECT id, analysis_job_id, kind, filename, content_type, size_bytes, is_cover, quality_score, created_at FROM media_assets WHERE organization_id = ? AND project_id = ? AND video_id = ? AND kind IN ('platform_cover', 'keyframe', 'subtitle', 'report') AND status = 'active' ORDER BY created_at ASC,rowid ASC").bind(organizationId, sourceProjectId, videoId).all<{ id: string; analysis_job_id: string | null; kind: string; is_cover: number; quality_score: number | null; filename: string; created_at: string }>(),
@@ -92,9 +123,11 @@ export async function GET(request: Request, context: { params: Promise<{ videoId
       `).bind(organizationId, sourceProjectId, videoId).first<Record<string, unknown>>() : Promise.resolve(null),
     ]);
     const libraryQuery = `organizationId=${encodeURIComponent(organizationId)}&projectId=${encodeURIComponent(projectId)}`;
-    const analysisVersions = analyses.results.map((analysis) => ({ ...analysis, report: parseStoredJson(analysis.report_json), report_json: undefined }));
-    const selectedMedia = await readScopedAnalysisMedia(db, { organizationId, projectId: sourceProjectId, videoId }, typeof analysisVersions[0]?.id === "string" ? analysisVersions[0].id : null);
-    const selected = analysisVersions[0];
+    const selectedRow = analyses.results[0];
+    if (requestedAnalysisId && selectedRow?.id !== requestedAnalysisId) return apiError("ANALYSIS_NOT_FOUND", "指定的分析版本不存在或不在当前可访问的视频中。", 404);
+    const selected = selectedRow ? { ...selectedRow, report: parseStoredJson(selectedRow.report_json), report_json: undefined } : null;
+    const analysisVersions = analyses.results.map(({ id, schema_version, created_at }) => ({ id, schema_version, created_at }));
+    const selectedMedia = await readScopedAnalysisMedia(db, { organizationId, projectId: sourceProjectId, videoId }, selected?.id ?? null);
     const assetUrl = (id: string) => sharedReference && libraryEntryId
       ? `/api/video-library/${libraryEntryId}/assets/${id}?${libraryQuery}` : `/api/videos/${videoId}/assets/${id}?${libraryQuery}`;
     const cover = assets.results.find(asset => asset.kind === "platform_cover")
@@ -157,17 +190,27 @@ export async function GET(request: Request, context: { params: Promise<{ videoId
     const canCreateFromStructure = canWriteProjectAccess(access) && (sourceProjectId === projectId || (sharedReference && (!requestedLibraryEntryId || Boolean(await db.prepare(
       "SELECT id FROM project_video_references WHERE organization_id = ? AND project_id = ? AND library_entry_id = ? AND purpose = 'benchmark' AND status = 'active' LIMIT 1"
     ).bind(organizationId, projectId, libraryEntryId).first()))));
-    return Response.json({
+    let playbackSourceUrl: string | null = null;
+    if (!sharedReference && media && video.platform === "douyin" && video.source_type === "url" && video.platform_work_id && media.content_type.startsWith("video/")) {
+      const analysisId = extractionMedia ? "" : selected?.id ?? "";
+      const archive = await readPlaybackArchive(db, { organizationId, projectId, videoId, mediaAssetId: media.id, analysisId });
+      if (archive) {
+        const query = new URLSearchParams({ organizationId, projectId, mediaAssetId: media.id });
+        if (analysisId) query.set("analysisId", analysisId);
+        playbackSourceUrl = `/api/videos/${encodeURIComponent(videoId)}/playback-source?${query}`;
+      }
+    }
+    return reportDetailResponse(request, {
       video: { ...video, cover_url: cover ? assetUrl(cover.id) : null, cover_source: cover ? (cover.kind === "platform_cover" ? "platform" : "keyframe") : null,
         filename: media?.filename ?? video.filename, content_type: media?.content_type ?? video.content_type,
         size_bytes: media?.size_bytes ?? video.size_bytes, media_binding: extractionMedia ? "manuscript" : selectedMedia.binding,
-        is_shared_reference: sharedReference, library_entry_id: libraryEntryId, local_media_asset_id: undefined, media_url: mediaUrl },
+        is_shared_reference: sharedReference, library_entry_id: libraryEntryId, local_media_asset_id: undefined, media_url: mediaUrl, playback_source_url: playbackSourceUrl },
       job: safeJob,
       latestJob: safeLatestJob,
       transcript_binding: transcriptBinding,
       original_asr_segments: parseStoredJson(originalAsr?.segments_json ?? null),
       transcript: transcript ? { ...transcript, segments: parseStoredJson(transcript.segments_json), segments_json: undefined } : null,
-      analysis: analysisVersions[0] ?? null,
+      analysis: selected,
       analyses: analysisVersions,
       metrics: metrics.results,
       platform_comments: platformComments,
@@ -176,6 +219,6 @@ export async function GET(request: Request, context: { params: Promise<{ videoId
       events: events.results.map((event) => ({ ...event, details: parseStoredJson(typeof event.details_json === "string" ? event.details_json : null), details_json: undefined })),
       canWrite: !sharedReference && canWriteProjectAccess(access),
       canCreateFromStructure,
-    });
+    }, selectedRow?.report_json?.length ?? 0);
   } catch (error) { return errorResponse(error); }
 }

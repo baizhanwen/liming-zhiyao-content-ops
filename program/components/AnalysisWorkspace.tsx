@@ -1,7 +1,7 @@
 "use client";
 import { readApiError as readError } from "../lib/client-format";
 import { ChangeEvent, FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { ArrowRight, ChevronDown, CloudUpload, FileVideo, Link2, SlidersHorizontal } from "lucide-react";
 import { materialCardState } from "../lib/material-analysis-state";
 import { loadClientProjects, rememberCurrentScope, runScopedAction, scopedFetch } from "../lib/client-scope";
@@ -28,7 +28,7 @@ type Organization = { id: string; name: string };
 type Project = { id: string; name: string };
 type UploadEstimate = { name: string; durationSeconds: number | null };
 type Video = VideoPlatformInfo & { analysis_id?: string | null; id: string; platform: string; source_type: string; source_url: string | null; title: string | null; status: string; error_message: string | null; created_at: string; filename?: string | null; size_bytes?: number | null; is_reference?: number | boolean };
-type Job = Partial<Parameters<typeof materialCardState>[0]> & { model_call_count?: number; model_unknown_usage_count?: number; enqueued_at?: string; id: string; video_id: string; status: string; analysis_profile: string; visual_analysis_mode?: VisualAnalysisMode; visual_sampling_level?: VisualSamplingLevel | null; execution_mode?: AnalysisExecutionMode; collection_mode?: AnalysisCollectionMode; progress: number; current_stage: string | null; error_code: string | null; error_message: string | null; retry_count: number; lease_expires_at: string | null; checkpoint_stage: string | null; checkpoint_updated_at: string | null; resume_count: number; taskProgress?: TaskProgressSnapshot; segment_progress?: { total: number; completed: number; failed: number; inProgress: number; remaining: number; segments: Array<{ windowKey: string; index: number; startMs: number; endMs: number; status: "pending" | "in_progress" | "completed" | "failed"; attempts: number; error: string | null }> } | null; created_at: string; updated_at: string };
+type Job = Partial<Parameters<typeof materialCardState>[0]> & { missing_report_modules?: string[] | null; model_call_count?: number; model_unknown_usage_count?: number; enqueued_at?: string; id: string; video_id: string; status: string; analysis_profile: string; visual_analysis_mode?: VisualAnalysisMode; visual_sampling_level?: VisualSamplingLevel | null; execution_mode?: AnalysisExecutionMode; collection_mode?: AnalysisCollectionMode; progress: number; current_stage: string | null; error_code: string | null; error_message: string | null; retry_count: number; lease_expires_at: string | null; checkpoint_stage: string | null; checkpoint_updated_at: string | null; resume_count: number; taskProgress?: TaskProgressSnapshot; segment_progress?: { total: number; completed: number; failed: number; inProgress: number; remaining: number; segments: Array<{ windowKey: string; index: number; startMs: number; endMs: number; status: "pending" | "in_progress" | "completed" | "failed"; attempts: number; error: string | null }> } | null; created_at: string; updated_at: string };
 type ServiceStatus = { checkedAt: string; credentialConfigured: boolean; modelConfigured: boolean; publicLinkCookieConfigured: boolean; uploadedCookieConfigured: boolean; publicLinkAuthenticationMode: "anonymous" | "browser" | "cookie_file" | "none"; browserLoginStatus: "logged_in" | "not_logged_in" | "unavailable" | "disabled" | "checking" | "unknown"; browserLoginDetected: boolean; browserLoginBrowser: string | null; browserLoginCheckedAt: string | null; browserLoginMessage: string | null; cookieUpdatedAt: string | null; canManageCookies: boolean; analyzerOnline: boolean; lastWorkerHeartbeat: string | null };
 type QueueStatus = { sampleCount: number; averageSeconds: number | null; waitingCount: number; runningCount: number; stoppingCount: number; ownCount: number; outstandingCount: number; userLimit: number; hostLimit: number };
 type VideoListResponse = { videos: Video[]; jobs: Job[]; canWrite: boolean; service: ServiceStatus; queue: QueueStatus };
@@ -555,14 +555,20 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
         <div className="panel-heading"><div><h2>分析记录</h2><span>当前空间共 {videos.length} 条</span></div>{queue && <span className="queue-baseline">{queue.sampleCount ? `参考最近 ${queue.sampleCount} 次耗时` : "完成首个任务后显示预计时间"}</span>}</div>
         {videos.length === 0 ? <div className="list-empty">{canWrite ? "提交一条抖音链接或上传本地媒体，开始分析。" : "当前空间暂无分析任务。"}</div> : <div className="analysis-list">{videos.map((video) => {
           const job = jobs.find((item) => item.video_id === video.id);
+          const detailHref = `/analysis/${encodeURIComponent(video.id)}?${new URLSearchParams({ organizationId, projectId })}`;
           const missingReport = video.analysis_id === null && (!job || Boolean(job.is_imported_job));
           const importState = job?.is_imported_job ? materialCardState({ ...job, analysis_id: video.analysis_id, job_status: job.status, current_stage: job.current_stage }) : null;
-          const partial = job?.status === "partial" || importState?.tone === "warning"; const failed = job?.status === "failed" || job?.status === "cancelled"; const retryable = (partial || failed) && !job?.is_imported_job; const active = Boolean(job && activeJobStatuses.has(job.status));
+          const reportGenerated = job?.status === "partial" && job.missing_report_modules?.length === 0;
+          const partial = !reportGenerated && (job?.status === "partial" || importState?.tone === "warning");
+          const failed = job?.status === "failed" || job?.status === "cancelled"; const retryable = (partial || failed) && !job?.is_imported_job; const active = Boolean(job && activeJobStatuses.has(job.status));
           const canChangeCollection = Boolean(job && failed && video.source_type === "url" && !resumableCheckpointStages.has(job.checkpoint_stage ?? "") && !job.is_imported_job && canWrite && !video.is_reference);
           const retryCollectionMode = job ? retryCollectionModes[job.id] ?? normalizeAnalysisCollectionMode(job.collection_mode) : "anonymous";
           const retryNeedsCookie = canChangeCollection && retryCollectionMode === "cookie" && !uploadedCookieReady;
-          const stale = Boolean(job && active && job.lease_expires_at && new Date(job.lease_expires_at).getTime() <= new Date(service?.checkedAt || 0).getTime()); const timing = job ? queueLabel(job, jobs, queue) : ""; const guidance = job ? guidanceForJob(job) : ""; const errorMessage = job ? visibleJobError(job) : video.error_message || "";
-          const taskProgress = job && !job.is_imported_job && !missingReport ? <TaskProgress compact className="analysis-task-progress" task={job} connection={taskConnection} snapshotAt={taskSnapshotTimes[job.id] ?? null} onRefresh={() => { void loadVideos(organizationId, projectId).catch(() => undefined); }}>
+          const stale = Boolean(job && active && job.lease_expires_at && new Date(job.lease_expires_at).getTime() <= new Date(service?.checkedAt || 0).getTime()); const timing = job ? queueLabel(job, jobs, queue) : "";
+          const missingModules = job?.missing_report_modules;
+          const guidance = job && !reportGenerated && !missingModules?.length ? guidanceForJob(job) : "";
+          const errorMessage = reportGenerated ? "" : missingModules?.length ? `待生成：${missingModules.join("、")}` : job ? visibleJobError(job) : video.error_message || "";
+          const taskProgress = job && !job.is_imported_job && !missingReport ? <TaskProgress compact className="analysis-task-progress" task={reportGenerated ? { ...job, status: "completed", current_stage: "报告已生成" } : job} connection={taskConnection} snapshotAt={taskSnapshotTimes[job.id] ?? null} onRefresh={() => { void loadVideos(organizationId, projectId).catch(() => undefined); }}>
               {stale && <p className="job-timing">最近后台心跳已过期，可以从已保存进度恢复。</p>}
               {resumableCheckpointStages.has(job.checkpoint_stage ?? "") && !["completed", "partial"].includes(job.status) && <p className="job-checkpoint">{job.checkpoint_stage === "transcript_ready" ? "已保存原片与口播稿 · 恢复时跳过采集和转写" : "已保存分析检查点 · 重试会跳过已完成分段"}</p>}
               {job.segment_progress && !["completed", "partial"].includes(job.status) && <p className="job-timing">长视频分段：已完成 {job.segment_progress.completed} / {job.segment_progress.total} · 剩余 {job.segment_progress.remaining}{job.segment_progress.failed ? ` · 失败 ${job.segment_progress.failed}` : ""}</p>}
@@ -574,27 +580,27 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
               <strong>{video.title || "待提取视频标题"}</strong>
               <small>{video.is_reference ? "复用公司素材库分析" : video.source_type === "url" ? "抖音公开链接" : `${video.filename || "本地媒体"} · ${video.size_bytes ? `${(video.size_bytes / 1024 / 1024).toFixed(1)} MB` : ""}`}</small>
               {missingReport && <small className="job-stage">尚无分析报告，请打开素材详情主动分析</small>}
-              {!missingReport && importState && <small className="job-stage">{importState.label}</small>}
-              {(job?.model_call_count ?? 0) > 0 && <small>累计分析模型调用 {job?.model_call_count} 次{job?.model_unknown_usage_count ? ` · ${job.model_unknown_usage_count} 次用量未确认，重试可能产生额外调用` : ""}</small>}
+              {!missingReport && importState && !reportGenerated && <small className="job-stage">{importState.label}</small>}
+              {(job?.model_call_count ?? 0) > 0 && <small>累计分析模型调用 {job?.model_call_count} 次{job?.model_unknown_usage_count ? ` · ${job.model_unknown_usage_count} 次用量未确认${retryable ? "，重试可能产生额外调用" : ""}` : ""}</small>}
               {errorMessage && <p>{errorMessage}</p>}
               {guidance && <p className="job-guidance"><strong>处理建议：</strong>{guidance}</p>}
             </div>
             <div className="analysis-status">
-              <span className={`status ${failed || stale ? "danger" : partial ? "warning" : !missingReport && job?.status === "completed" ? "success" : "neutral"}`}>{missingReport ? "尚未分析" : stale ? "待恢复" : importState?.label || statusLabels[job?.status || "pending"] || job?.status}</span>
+              <span className={`status ${failed || stale ? "danger" : partial ? "warning" : !missingReport && (reportGenerated || job?.status === "completed") ? "success" : "neutral"}`}>{missingReport ? "尚未分析" : stale ? "待恢复" : reportGenerated ? "报告已生成" : importState?.label || statusLabels[job?.status || "pending"] || job?.status}</span>
               {job && <small className="job-profile">{video.source_type === "url" && `${ANALYSIS_COLLECTION_MODE_LABELS[normalizeAnalysisCollectionMode(job.collection_mode)]} · `}{profileLabels[job.analysis_profile || "standard"] || "历史模式"} · {visualAnalysisModeLabels[job.visual_analysis_mode === "vision_only" ? "vision_only" : "hybrid"]} · {readVisualSamplingLevel(job.visual_sampling_level) ? visualSamplingLevelLabels[job.visual_sampling_level!] : "历史采样"} · {analysisExecutionModeLabels[normalizeAnalysisExecutionMode(job.execution_mode)]}</small>}
               {(job?.resume_count ?? 0) > 0 && <small>已续跑 {job?.resume_count} 次</small>}
-              {missingReport && <Link href={`/analysis/${video.id}?organizationId=${encodeURIComponent(organizationId)}&projectId=${encodeURIComponent(projectId)}`}>{canWrite && !video.is_reference ? "查看素材并分析" : "查看素材"}</Link>}
-              {!missingReport && (job?.status === "completed" || job?.status === "partial") && <Link href={`/analysis/${video.id}?organizationId=${encodeURIComponent(organizationId)}&projectId=${encodeURIComponent(projectId)}`}>查看结果</Link>}
-              {!missingReport && video.source_type === "url" && job?.status !== "completed" && job?.status !== "partial" && <Link href={`/analysis/${video.id}?organizationId=${encodeURIComponent(organizationId)}&projectId=${encodeURIComponent(projectId)}#report-platform-data`}>查看作品数据</Link>}
+              {missingReport && <a href={detailHref}>{canWrite && !video.is_reference ? "查看素材并分析" : "查看素材"}</a>}
+              {!missingReport && (job?.status === "completed" || job?.status === "partial") && <a href={detailHref}>查看结果</a>}
+              {!missingReport && video.source_type === "url" && job?.status !== "completed" && job?.status !== "partial" && <a href={`${detailHref}#report-platform-data`}>查看作品数据</a>}
               {canChangeCollection && job && <div className="analysis-retry-collection"><AnalysisCollectionModeSelect compact value={retryCollectionMode} onChange={value => setRetryCollectionModes(current => ({ ...current, [job.id]: value }))} disabled={jobActionId === job.id} />{retryNeedsCookie && <p>请先在上方上传当前公司的 Cookie。{service?.canManageCookies && <button type="button" onClick={() => cookieFileRef.current?.click()} disabled={cookieUpdating || cookieDeleting}>上传 Cookie</button>}</p>}</div>}
-              {Boolean(job?.is_imported_job) && partial && canWrite && !video.is_reference && <Link href={`/analysis/${video.id}?organizationId=${encodeURIComponent(organizationId)}&projectId=${encodeURIComponent(projectId)}`}>重新分析</Link>}
+              {Boolean(job?.is_imported_job) && partial && canWrite && !video.is_reference && <a href={detailHref}>重新分析</a>}
               {stale && job && !job.is_imported_job && canWrite && !video.is_reference && <button type="button" disabled={jobActionId === job.id} onClick={() => retry(job.id)}>{jobActionId === job.id ? "正在提交恢复…" : resumableCheckpointStages.has(job.checkpoint_stage ?? "") ? job.checkpoint_stage === "transcript_ready" ? "复用口播继续" : "从检查点继续" : "恢复"}</button>}
               {retryable && job && canWrite && !video.is_reference && <button type="button" disabled={jobActionId === job.id || retryNeedsCookie || canChangeCollection && retryCollectionMode === "cookie" && (cookieUpdating || cookieDeleting)} onClick={() => retry(job.id, undefined, canChangeCollection ? retryCollectionMode : undefined)}>{jobActionId === job.id ? "正在提交恢复…" : resumableCheckpointStages.has(job.checkpoint_stage ?? "") ? job.checkpoint_stage === "transcript_ready" ? "复用口播继续" : "从检查点继续" : "重试"}</button>}
               {(retryable || stale) && job && !job.is_imported_job && canWrite && !video.is_reference && job.segment_progress?.segments.filter((segment) => segment.status !== "completed").map((segment) => <button key={`${job.id}-${segment.windowKey}`} type="button" disabled={jobActionId === job.id} onClick={() => retry(job.id, segment.windowKey)}>{jobActionId === job.id ? "正在提交恢复…" : `重试第 ${segment.index} 段`}</button>)}
               {active && !stale && job && !job.is_imported_job && canWrite && !video.is_reference && <button type="button" disabled={jobActionId === job.id} onClick={() => cancelJob(job.id)}>取消</button>}
               {job && jobFeedback[job.id] && <p className={`job-recovery-feedback ${jobFeedback[job.id].tone}`} role={jobFeedback[job.id].tone === "error" ? "alert" : "status"}>{jobFeedback[job.id].message}</p>}
             </div>
-            {job?.status === "completed" && !missingReport && !job.is_imported_job ? <details className="analysis-completed-record"><summary>查看处理记录</summary>{taskProgress}</details> : taskProgress}
+            {job && (reportGenerated || job.status === "completed") && !missingReport && !job.is_imported_job ? <details className="analysis-completed-record"><summary>查看处理记录</summary>{taskProgress}</details> : taskProgress}
           </article>;
         })}</div>}
       </article>

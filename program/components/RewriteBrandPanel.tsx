@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { useId } from "react";
 import type { RewriteBrandContext, RewriteBrandSource } from "../lib/script-rewrite-brand";
 import type { RewriteBrandMode } from "../lib/script-rewrite-adaptation";

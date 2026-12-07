@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { gunzipSync } from "node:zlib";
 import { runtimeFixture } from "./helpers/runtime-fixture.mjs";
 
 async function fixture(t) {
@@ -23,13 +24,62 @@ async function fixture(t) {
   f.runtime.canWriteProjectAccess = () => true;
   f.runtime.getOrganizationAccess = async (_subject, organizationId) => organizationId === owner.organizationId && libraryReadable ? { organizationRole: "admin", userId: owner.userId, organizationId } : null;
   f.runtime.canAccessOrganizationVideoLibrary = async () => libraryReadable;
-  const read = (analysisId, extra = {}, selectedVideo = videoId) => {
+  const read = (analysisId, extra = {}, selectedVideo = videoId, headers) => {
     const query = new URLSearchParams({ organizationId: owner.organizationId, projectId: source, ...(analysisId ? { analysisId } : {}), ...extra });
-    return f.load("app/api/videos/[videoId]/route.ts").GET(new Request(`http://localhost/api/videos/${selectedVideo}?${query}`), { params: Promise.resolve({ videoId: selectedVideo }) });
+    return f.load("app/api/videos/[videoId]/route.ts").GET(new Request(`http://localhost/api/videos/${selectedVideo}?${query}`, { headers }), { params: Promise.resolve({ videoId: selectedVideo }) });
   };
   const reference = (status = "active", purpose = "benchmark") => seed("project_video_references", { library_entry_id: entryId, project_id: target, purpose, status });
   return { ...f, seed, owner, source, target, videoId, otherVideoId, entryId, analyses, otherAnalysisId, wrongProjectAnalysisId, read, reference, readable, disableLibrary: () => { libraryReadable = false; }, logout: () => { signedIn = false; } };
 }
+
+test("on-demand playback rechecks scope and pinned archive before coalescing one provider lookup", async t => {
+  const f = await fixture(t);
+  const work = "7621970063271234571", sourceUrl = "https://v.douyin.com/example/";
+  const job = f.seed("analysis_jobs", { video_id: f.videoId, source_type: "url", source_ref: sourceUrl, collection_mode: "anonymous", idempotency_key: "playback-job", status: "completed" });
+  const asset = f.seed("media_assets", { video_id: f.videoId, analysis_job_id: job, kind: "source_video", filename: "archive.mp4", r2_key: "playback-archive", content_type: "video/mp4", size_bytes: 100, sha256: "a".repeat(64) });
+  const report = f.analyses[0];
+  f.sqlite.prepare("UPDATE videos SET platform='douyin', source_type='url', source_url=?,platform_work_id=?,media_asset_id=? WHERE id=?").run(sourceUrl, work, asset, f.videoId);
+  f.sqlite.prepare("UPDATE video_analyses SET analysis_job_id=?,report_json=? WHERE id=?").run(job, JSON.stringify({ content_analysis: { metrics: { media: { duration_ms: 32860 } } } }), report);
+  let calls = 0, release, began;
+  const entered = new Promise(resolve => { began = resolve; });
+  const waiting = new Promise(resolve => { release = resolve; });
+  const cdn = "https://v3-fixture.douyinvod.com/video/tos/cn/example";
+  f.mock("lib/tikhub-settings.ts", { readEffectiveTikHubKey: async () => "fixture-key" });
+  f.mock("lib/tikhub-metadata.ts", { ...f.load("lib/tikhub-metadata.ts"), fetchTikHubPlayback: async input => {
+    assert.equal(input.platformWorkId, work);
+    assert.equal(input.durationMs, 32860);
+    calls++; began(); await waiting; return cdn;
+  } });
+  const { GET } = f.load("app/api/videos/[videoId]/playback-source/route.ts");
+  const query = new URLSearchParams({ organizationId: f.owner.organizationId, projectId: f.source, mediaAssetId: asset, analysisId: report });
+  const read = (patch = {}) => GET(new Request("http://test.local/playback?" + new URLSearchParams({ ...Object.fromEntries(query), ...patch })), { params: Promise.resolve({ videoId: f.videoId }) });
+  const detail = await (await f.read(report)).json();
+  const supplied = new URL(detail.video.playback_source_url, "http://test.local");
+  assert.equal(supplied.searchParams.get("mediaAssetId"), asset);
+  assert.equal(supplied.searchParams.get("analysisId"), report);
+  assert.equal(calls, 0);
+  for (const invalid of [{ analysisId: f.otherAnalysisId }, { projectId: f.target }, { mediaAssetId: "other" }]) {
+    assert.deepEqual(await (await read(invalid)).json(), { url: null });
+  }
+  assert.equal((await read({ mediaAssetId: "" })).status, 400);
+  assert.equal((await read({ projectId: "outside" })).status, 403);
+  const first = read(); await entered;
+  const second = read(); release();
+  for (const response of await Promise.all([first, second, read()])) {
+    assert.deepEqual(await response.json(), { url: cdn });
+    assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+  }
+  assert.equal(calls, 1);
+  f.sqlite.prepare("UPDATE analysis_jobs SET collection_mode='cookie' WHERE id=?").run(job);
+  assert.equal((await (await f.read(report)).json()).video.playback_source_url, null);
+  assert.deepEqual(await (await read()).json(), { url: null });
+  f.sqlite.prepare("UPDATE analysis_jobs SET collection_mode='anonymous' WHERE id=?").run(job);
+  f.sqlite.prepare("UPDATE media_assets SET status='deleted' WHERE id=?").run(asset);
+  assert.deepEqual(await (await read()).json(), { url: null });
+  f.logout();
+  assert.equal((await read()).status, 401);
+  assert.equal(calls, 1);
+});
 
 test("pinned analysis reads an exact report older than the eight-version history window", async t => {
   const f = await fixture(t), changes = f.sqlite.prepare("SELECT total_changes() count").get().count;
@@ -40,6 +90,42 @@ test("pinned analysis reads an exact report older than the eight-version history
   const body = await pinned.json(); assert.equal(body.analysis.id, f.analyses[0]); assert.deepEqual(body.analysis.report, { sentinel: 0 });
   assert.equal(body.analyses.length, 8); assert.equal(body.analyses[0].id, f.analyses[0]);
   assert.equal(f.sqlite.prepare("SELECT total_changes() count").get().count, changes);
+});
+
+test("detail returns only one full report along with its version history", async t => {
+  const f = await fixture(t);
+  const summary = "视频分析正文".repeat(20_000);
+  const writeReport = f.sqlite.prepare("UPDATE video_analyses SET report_json = ? WHERE id = ?");
+  for (const [index, id] of f.analyses.entries()) writeReport.run(JSON.stringify({ summary, sentinel: index }), id);
+  for (const index of [0, 11]) {
+    const response = await f.read(index === 0 ? f.analyses[index] : undefined);
+    assert.equal(response.status, 200);
+    const text = await response.text(), body = JSON.parse(text);
+    assert.deepEqual(body.analysis.report, { summary, sentinel: index });
+    assert.equal(body.analyses.length, 8);
+    assert.equal(body.analyses[0].id, f.analyses[index]);
+    for (const version of body.analyses) {
+      assert.deepEqual(Object.keys(version).sort(), ["created_at", "id", "schema_version"]);
+    }
+    assert.ok(text.length < summary.length + 5_000, "response should contain only one report body");
+  }
+});
+
+test("large report detail compresses only for clients accepting gzip", async t => {
+  const f = await fixture(t);
+  const analysisId = f.analyses.at(-1);
+  const report = { summary: "视频分析正文".repeat(20_000) };
+  f.sqlite.prepare("UPDATE video_analyses SET report_json = ? WHERE id = ?").run(JSON.stringify(report), analysisId);
+  const zipped = await f.read(analysisId, {}, f.videoId, { "Accept-Encoding": "br, gzip" });
+  assert.equal(zipped.headers.get("content-encoding"), "gzip");
+  assert.equal(zipped.headers.get("vary"), "Accept-Encoding");
+  const compressed = await zipped.arrayBuffer();
+  assert.ok(compressed.byteLength < 10_000);
+  assert.deepEqual(JSON.parse(gunzipSync(Buffer.from(compressed))).analysis.report, report);
+
+  const identity = await f.read(analysisId, {}, f.videoId, { "Accept-Encoding": "gzip;q=0, identity" });
+  assert.equal(identity.headers.get("content-encoding"), null);
+  assert.deepEqual((await identity.json()).analysis.report, report);
 });
 
 test("unknown, cross-video and cross-project analysis IDs return 404 within an authorized project", async t => {

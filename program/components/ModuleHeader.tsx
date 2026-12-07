@@ -1,7 +1,7 @@
 "use client";
 
 import type { ComponentProps, ReactNode } from "react";
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { useContext } from "react";
 import { NavigationScope, scopedNavigationHref } from "./AppShell";
 

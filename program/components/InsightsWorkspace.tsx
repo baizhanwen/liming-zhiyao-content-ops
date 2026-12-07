@@ -4,7 +4,7 @@ import { PeriodicReportLayout } from "./PeriodicReportLayout";
 import { AnalyzedAccountsOverview } from "./AnalyzedAccountsOverview";
 import "./performance-import.css";
 import "./insights-overview.css";
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { runScopedAction } from "../lib/client-scope";
 import { useWorkspaceInitialization } from "./useWorkspaceInitialization";
 import { loadClientProjects } from "../lib/client-scope";

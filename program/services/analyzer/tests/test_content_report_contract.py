@@ -1,9 +1,11 @@
 """Source preservation and storage bounds must match the JavaScript consumer."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
 
+from liming_analyzer.adapters import StructureOutput, TranscriptOutput, TranscriptSegment, build_analysis_result
 from liming_analyzer.content_analysis import _text, build_evidence_registry
 from liming_analyzer.content_report_contract import (
     EVIDENCE_REGISTRY_MAX_ENTRIES,
@@ -42,3 +44,28 @@ def test_evidence_rejects_an_unstorable_entry_and_total_before_model_requests():
         validate_evidence_storage([row, row])
     with pytest.raises(ValueError, match="registry_exceeds_entry_limit"):
         validate_evidence_storage([{"text": ""}] * (EVIDENCE_REGISTRY_MAX_ENTRIES + 1))
+
+
+@pytest.mark.parametrize("segment_count", [1, 2000])
+def test_result_fits_large_transcript_metrics_without_losing_evidence(segment_count):
+    transcript = TranscriptOutput("zh", [TranscriptSegment(0, 1000, "完整原稿")])
+    registry = [{"id": "transcript:0001", "text": "完整证据"}]
+    segment = {"source_segment_id": "transcript:0001", "start_ms": 0, "end_ms": 1000,
+               "character_count": 4, "characters_per_second": 4, "status": "estimated"}
+    statistics = {"segments": [segment] * segment_count, "character_count": 4 * segment_count}
+    report = {
+        "summary": "😀" * 400_000,
+        "content_analysis": {"evidence_registry": registry, "metrics": {"transcript_statistics": statistics}},
+    }
+
+    result = build_analysis_result(transcript, StructureOutput("unified.v12", report))
+
+    size = utf16_units(json.dumps(result.report, ensure_ascii=False, separators=(",", ":")))
+    assert size <= REPORT_MAX_UTF16_UNITS
+    result_content = result.report["content_analysis"]
+    assert result_content["evidence_registry"] == registry
+    result_statistics = result_content["metrics"]["transcript_statistics"]
+    assert result_statistics["character_count"] == statistics["character_count"]
+    assert result_statistics["segments"] == ([segment] if segment_count == 1 else [])
+    assert len(statistics["segments"]) == segment_count
+    assert result.transcript.full_text == "完整原稿"

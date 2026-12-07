@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { useEffect, useState, useContext } from "react";
 import { NavigationScope } from "./AppShell";
 import { readApiError } from "../lib/client-format";

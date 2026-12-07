@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { WorkbenchLink as Link } from "../../../components/WorkbenchLink";
 import { ModuleHeader } from "../../../components/ModuleHeader";
 import { AppShell } from "../../../components/AppShell";
 import { ReferenceDraftComposer } from "../../../components/ReferenceDraftComposer";
