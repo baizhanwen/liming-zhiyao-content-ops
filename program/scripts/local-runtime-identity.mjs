@@ -45,6 +45,7 @@ export function runtimeSourceId(root) {
     "services/analyzer/liming_analyzer/model_compat.py",
     "services/analyzer/liming_analyzer/canonical_transcript.py",
     "services/analyzer/liming_analyzer/canonical_review.py",
+    "services/analyzer/liming_analyzer/manuscript_cleanup.py",
     "services/analyzer/liming_analyzer/content_module_protocol.py",
     "services/analyzer/liming_analyzer/unified_analysis.py",
     "services/analyzer/liming_analyzer/reviewed_analysis.py",

@@ -6,6 +6,7 @@ import { getD1 } from "../../../../../../db/runtime";
 import { apiError, errorResponse } from "../../../../../../lib/api-response";
 import { parseCheckpointPayload, readTranscriptCheckpoint, type WorkerJobRow } from "../../../../../../lib/analysis-worker";
 import { LEASED_ANALYSIS_STATUSES_SQL } from "../../../../../../lib/analysis-jobs";
+import { manualArchiveJobSql } from "../../../../../../lib/analysis-media";
 import { isPlainRecord, requireAnalyzerService } from "../../../../../../lib/service-auth";
 
 export const dynamic = "force-dynamic";
@@ -53,7 +54,7 @@ export async function POST(request: Request, context: { params: Promise<{ jobId:
     const sourceGuard = `EXISTS(SELECT 1 FROM media_assets m INNER JOIN videos v ON v.id=m.video_id AND v.organization_id=m.organization_id AND v.project_id=m.project_id
       WHERE m.id=? AND m.organization_id=analysis_jobs.organization_id AND m.project_id=analysis_jobs.project_id AND m.video_id=analysis_jobs.video_id
         AND m.status='active' AND m.kind=? AND m.sha256=? AND m.size_bytes=? AND v.deleted_at IS NULL
-        AND (m.analysis_job_id=analysis_jobs.id OR (analysis_jobs.source_type='upload' AND m.id=analysis_jobs.source_ref AND m.id=v.media_asset_id)))`;
+        AND (m.analysis_job_id=analysis_jobs.id OR (analysis_jobs.source_type='upload' AND m.id=analysis_jobs.source_ref AND (m.id=v.media_asset_id OR ${manualArchiveJobSql("analysis_jobs")}))))`;
     const sourceBindings = transcript ? [transcript.assetId, transcript.kind, transcript.sha256, transcript.sizeBytes] : [];
     // Re-read after a competing checkpoint write; heartbeats may advance their
     // revision independently and must not invalidate this execution's evidence.

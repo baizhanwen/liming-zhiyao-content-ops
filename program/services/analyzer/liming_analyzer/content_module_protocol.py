@@ -299,10 +299,14 @@ def prepare_compact_request(module_key: str, payload: Mapping[str, Any]) -> tupl
     for index, row in enumerate(evidence):
         item = {"i": index, "s": source_codes[row["source"]], "a": row["start_ms"],
                 "b": row["end_ms"], "x": row["text"]}
+        if payload.get("compact_review_gaps") and row["source"] == "transcript":
+            item["line"] = int(row["id"].removeprefix("transcript:"))
         excerpt = payload.get("model_evidence_excerpts", {}).get(row["id"])
-        if row["source"] == "ocr" and isinstance(excerpt, str) and excerpt != row["text"]:
+        opening_vision = (payload.get("compact_review_gaps") and module_key == MODULES[1]
+                          and row["source"] == "vision" and row["start_ms"] < 3_000)
+        if (row["source"] == "ocr" or opening_vision) and isinstance(excerpt, str) and excerpt != row["text"]:
             # Only a contiguous original prefix is eligible, never a fabricated
-            # concatenation. Context and persisted registry retain the full OCR.
+            # concatenation. Context and persisted registry retain the full text.
             if not row["text"].startswith(excerpt) or not excerpt:
                 _fail("invalid_evidence_excerpt")
             item.update(x=excerpt, excerpted=True)
@@ -382,6 +386,20 @@ def prepare_compact_request(module_key: str, payload: Mapping[str, Any]) -> tupl
     if "transcript_review" in payload:
         review = payload["transcript_review"]
         wire["review"] = {"transcript_text_used": False} if module_key == "visual" else dict(review)
+        if module_key != "visual" and payload.get("compact_review_gaps"):
+            # Bind omitted IDs AND times to the cache signature. The exact
+            # review still drives local gap, opening and quotation validation.
+            raw_review = json.dumps(review, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            wire["review"] = {
+                "total_segments": review["total_segments"],
+                "accepted_segments": review["accepted_segments"],
+                "first_source_pending": review["first_source_segment_id"] in review["uncertain_segment_ids"],
+                "source_hash": hashlib.sha256(raw_review.encode("utf-8")).hexdigest(),
+            }
+            wire["rules"].append(
+                "口播证据的line是原始转写片段序号（从1开始），仅用i引用。缺号可能待核对或未抽样，不得跨缺号拼接原话或推断缺句内容。"
+                "excerpted=true的视觉描述只支持展示的原文片段。"
+            )
         coverage = payload.get("source_coverage", {})
         wire["coverage"].update(review_limited=bool(coverage.get("review_limited")),
                                 uncertain_segment_count=len(review["uncertain_segment_ids"]),
@@ -389,6 +407,7 @@ def prepare_compact_request(module_key: str, payload: Mapping[str, Any]) -> tupl
         if module_key == "visual":
             wire["coverage"]["evidence_complete"] = bool(coverage.get("evidence_complete"))
         wire["rules"].extend([
+            "review仅说明原始转写缺口，不是可引用正文。不得猜内容、补句或视为没有。" if payload.get("compact_review_gaps") else
             "review仅说明原始转写缺口，不是可引用正文。未出现的原始句子正在核对，不得猜内容、补句或视为没有。",
             "任一待核对句存在时不得确认全片无Hook/CTA等特征；用s=1。excerpted=true的OCR只展示连续短摘录，不代表完整画面文字。",
             "第一原句待核对时不可将之后的句子称为第一句或口播开头；Hook口播判断必须真实覆盖原开头，画面开头仍可按真实vision独立判断。",

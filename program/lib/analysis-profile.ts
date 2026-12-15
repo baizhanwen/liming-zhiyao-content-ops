@@ -26,9 +26,6 @@ export const unifiedAnalysisProfileBudgets = {
 
 export const canonicalBudgetAssumptions = {
   charactersPerMinute: 320,
-  secondsPerAsrSegment: 2,
-  charactersPerBatch: 4_000,
-  segmentsPerBatch: 48,
   defaultMaxOutputTokens: 6_000,
 } as const;
 
@@ -73,12 +70,9 @@ export function estimateUnifiedSourceTokens(durationSeconds: number) {
   return Math.max(1_200, Math.round(duration / 60 * canonicalBudgetAssumptions.charactersPerMinute + 600));
 }
 
-export function estimateCanonicalBatchCount(durationSeconds: number) {
-  const duration = durationForEstimate(durationSeconds);
-  const segments = Math.max(1, Math.ceil(duration / canonicalBudgetAssumptions.secondsPerAsrSegment));
-  const characters = Math.max(1, Math.ceil(duration / 60 * canonicalBudgetAssumptions.charactersPerMinute));
-  return Math.max(1, Math.ceil(segments / canonicalBudgetAssumptions.segmentsPerBatch),
-    Math.ceil(characters / canonicalBudgetAssumptions.charactersPerBatch));
+export function estimateCanonicalBatchCount(_durationSeconds: number) {
+  // One full manuscript regardless of duration. Explicit counts cover historical jobs.
+  return 1;
 }
 
 function classificationBudgets(profile: AnalysisProfile, configuredLimit: number) {
@@ -100,11 +94,8 @@ export function estimateContentClassificationMaximumTokens(profile: AnalysisProf
 }
 
 /**
- * Fresh v11 text-call planning estimate, not a measured bill or a guaranteed total cap.
- * Canonical batch count is inferred from duration until actual ASR is available.
- * Per-batch context allowance includes original text, OCR, timing and instructions;
- * canonical input has no corresponding hard backend cap. Each request/retry pays
- * for its input again, including source text reused by the four compact modules.
+ * Estimate the text requests for v12 from duration until ASR is available.
+ * One full-text edit is followed by the independent analysis modules.
  * Image-model calls are separate and intentionally remain unknown here.
  */
 export function estimateUnifiedAnalysisBudget(durationSeconds: number, profile: AnalysisProfile, options: UnifiedBudgetOptions = {}) {
@@ -116,11 +107,7 @@ export function estimateUnifiedAnalysisBudget(durationSeconds: number, profile: 
   // Reserve a profile-sized context envelope per estimated canonical batch. This
   // is an allowance for planning, not a claim that canonical inputs are capped.
   const inputTokensEstimate = batchCount ? Math.max(sourceTokensEstimate, batchCount * budget.input_token_limit) : 0;
-  const outputTokenBudgets = batchCount ? outputAttempts(profile, configuredLimit, configuredLimit) : [];
-  // Canonical v2 may spend its second and final batch call on directed repair,
-  // even when the first response reached the configured output cap. Length
-  // growth and that repair share this same two-call allowance.
-  if (outputTokenBudgets.length === 1) outputTokenBudgets.push(outputTokenBudgets[0]);
+  const outputTokenBudgets = batchCount ? [configuredLimit] : [];
   const canonical = {
     batchCountEstimate: batchCount,
     batchCountBasis: options.canonicalBatchCount === undefined ? "duration_assumption" as const : "provided" as const,

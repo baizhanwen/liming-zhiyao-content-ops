@@ -1,11 +1,11 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { createContext, useEffect, useRef, useState } from "react";
+import { createContext, Suspense, useEffect, useRef, useState } from "react";
 import { WorkbenchLink as Link } from "./WorkbenchLink";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Bell, BookOpenText, ChartNoAxesCombined, ChevronDown, ClipboardCheck, FilePenLine, FolderOpen, Images, LayoutDashboard, LogOut, Menu, Search, Settings, ShoppingBag, UsersRound, X } from "lucide-react";
-import { preferredOrganizationId, preferredProjectId, scopeChangeEvent } from "../lib/client-scope";
+import { clearNavigationScope, prepareNavigationScope, fetchClientOrganizations, fetchClientProjects, preferredOrganizationId, preferredProjectId, scopeChangeEvent } from "../lib/client-scope";
 import { deliveryPlan, type DeliveryFeature } from "../lib/delivery-entitlements";
 
 import { clearEcommerceNavigationCache, EcommerceNavLink } from "./ecommerce/EcommerceNavLink";
@@ -34,6 +34,30 @@ const visibleGroups = navGroups.map((group) => ({
   ...group,
   items: group.items.filter((item) => !item.feature || deliveryPlan.features[item.feature]),
 })).filter((group) => group.items.length > 0);
+
+// Load only the bundle, without mounting the destination or fetching its data.
+// Vinext still selects and renders the page, including redirects and errors.
+const moduleLoaders: Record<string, () => Promise<unknown>> = {
+  "/": () => import("./DashboardWorkspace"),
+  "/analysis": () => import("./AnalysisWorkspace"),
+  "/studio": () => import("./ContentProductionWorkspace"),
+  "/workflow": () => import("./WorkflowWorkspace"),
+  "/space": () => import("./SpaceWorkspace"),
+  "/insights": () => import("./InsightsWorkspace"),
+  "/members": () => import("./MemberManager"),
+  "/settings": () => import("./SystemOperations"),
+};
+
+const commonModules = ["/studio", "/analysis", "/workflow", "/space", "/insights"];
+let warmedScope = "";
+const warmedRoutes = new Set<string>();
+
+function canWarmRoutes() {
+  const connection = (navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string };
+  }).connection;
+  return !connection?.saveData && !["slow-2g", "2g"].includes(connection?.effectiveType ?? "");
+}
 
 type Organization = { id: string; name: string };
 type Project = { id: string; name: string; status: string };
@@ -98,6 +122,7 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
   const account = useRef<HTMLDetailsElement>(null);
   const shortcut = useRef<HTMLElement>(null);
   const { project, organizationId, organizationName, user } = context;
+  const router = useRouter();
   const query = useSearchParams();
   const scrollPanel = useWorkspaceScroll(query?.toString() ?? "");
   const requestedOrganization = query?.get("organizationId") ?? "";
@@ -106,12 +131,16 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
 
   useEffect(() => {
     let active = true; let requestVersion = 0;
+    let expectedOrganization = requestedOrganization;
+    let expectedProject = requestedProject;
     async function loadContext(requestedOrganizationId = "", requestedProjectId = "") {
       const version = ++requestVersion;
+      expectedOrganization = requestedOrganizationId;
+      expectedProject = requestedProjectId;
       if (requestedOrganizationId && requestedOrganizationId !== lastContext.organizationId || requestedProjectId && requestedProjectId !== lastContext.project?.id) {
         lastContext = emptyContext; setContext(emptyContext);
       }
-      const organizationResponse = await fetch("/api/organizations");
+      const organizationResponse = await fetchClientOrganizations("shell");
       if (!active || version !== requestVersion) return;
       if (organizationResponse.status === 401) {
         lastContext = emptyContext; clearEcommerceNavigationCache(); setContext(emptyContext);
@@ -125,10 +154,11 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
       const nextOrganizationName = body.organizations.find((item) => item.id === nextOrganizationId)?.name ?? "";
       const nextContext = { user: body.currentUser, organizationId: nextOrganizationId, organizationName: nextOrganizationName, routeScope };
       if (!active || version !== requestVersion) return;
+      expectedOrganization = nextOrganizationId;
       const keepProject = lastContext.user?.id === body.currentUser.id && lastContext.organizationId === nextOrganizationId;
       if (!keepProject) { lastContext = { ...nextContext, project: null }; setContext(lastContext); }
       if (!nextOrganizationId) return;
-      const projectResponse = await fetch(`/api/projects?organizationId=${encodeURIComponent(nextOrganizationId)}`);
+      const projectResponse = await fetchClientProjects(nextOrganizationId, "shell");
       if (!active || version !== requestVersion) return;
       if (projectResponse.status === 401 || projectResponse.status === 403 || projectResponse.status === 404) {
         lastContext = { ...nextContext, project: null };
@@ -139,15 +169,23 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
       const projects = projectBody.projects.filter((item) => item.status !== "archived");
       const nextProjectId = preferredProjectId(projects, requestedProjectId);
       if (active && version === requestVersion) {
+        expectedProject = nextProjectId;
         lastContext = { ...nextContext, project: projects.find((item) => item.id === nextProjectId) ?? null };
         setContext(lastContext);
       }
     }
     void loadContext(requestedOrganization, requestedProject);
-    const onScopeChange = (event: Event) => { const detail = (event as CustomEvent<{ organizationId?: string; projectId?: string }>).detail; void loadContext(detail?.organizationId, detail?.projectId); };
+    const onScopeChange = (event: Event) => {
+      const detail = (event as CustomEvent<Partial<Scope>>).detail;
+      // Workspaces announce the organization first, then confirm the project.
+      // Neither step should restart the same route's membership check.
+      if (detail?.organizationId && detail.organizationId === expectedOrganization
+        && (!detail.projectId || detail.projectId === expectedProject)) return;
+      void loadContext(detail?.organizationId, detail?.projectId);
+    };
     window.addEventListener(scopeChangeEvent, onScopeChange);
     return () => { active = false; window.removeEventListener(scopeChangeEvent, onScopeChange); };
-  }, [requestedOrganization, requestedProject, routeScope]);
+  }, [activePath, requestedOrganization, requestedProject, routeScope]);
 
   useEffect(() => {
     if (shortcut.current) shortcut.current.textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
@@ -155,6 +193,7 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
       // A restored document may belong to a session that has since signed out.
       if (event.persisted) window.location.reload();
     }
+    window.addEventListener("popstate", clearNavigationScope);
     window.addEventListener("pageshow", restorePage);
     function keydown(event: KeyboardEvent) {
       if (event.defaultPrevented) return;
@@ -173,6 +212,7 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
     document.addEventListener("keydown", keydown);
     document.addEventListener("pointerdown", closeAccount);
     return () => {
+      window.removeEventListener("popstate", clearNavigationScope);
       window.removeEventListener("pageshow", restorePage);
       document.removeEventListener("keydown", keydown);
       document.removeEventListener("pointerdown", closeAccount);
@@ -220,7 +260,34 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
     : { organizationId: requestedOrganization, projectId: requestedProject };
   const projectHref = scopedNavigationHref("/projects", scope);
   const currentPath = pathname(activePath);
+  // On high-latency HTTP, a cold module can need multiple waves of downloads.
+  // Stagger common links after the first render. Never prefetch business APIs.
+  useEffect(() => {
+    if (!user || !scope.organizationId || !scope.projectId || pendingModule || !canWarmRoutes()) return;
+    const key = JSON.stringify([user.id, scope.organizationId, scope.projectId]);
+    if (warmedScope !== key) {
+      warmedRoutes.clear();
+      warmedScope = key;
+    }
+    const queue = commonModules.filter(path => path !== currentPath && !warmedRoutes.has(path)
+      && visibleGroups.some(group => group.items.some(item => item.href === path)));
+    if (!queue.length) return;
+    let stopped = false;
+    let timer = window.setTimeout(loadNext, 600);
+    async function loadNext() {
+      if (stopped || document.hidden || !canWarmRoutes()) return;
+      const path = queue.shift();
+      if (!path) return;
+      warmedRoutes.add(path);
+      router.prefetch(scopedNavigationHref(path, scope));
+      try { await moduleLoaders[path](); } catch { /* Retry through normal navigation. */ }
+      if (!stopped && queue.length) timer = window.setTimeout(loadNext, 180);
+    }
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [currentPath, pendingModule, router, scope.organizationId, scope.projectId, user?.id]);
+
   async function signOut() {
+    clearNavigationScope();
     setSigningOut(true);
     setSignOutError("");
     try {
@@ -240,10 +307,26 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
     const isPending = pendingModule?.path === href;
     const selected = pendingModule ? isPending : isCurrent;
     const target = { path: href };
+    function warmRoute() {
+      if (isCurrent || pendingModule || !user || !canWarmRoutes()) return;
+      router.prefetch(linkHref);
+      void moduleLoaders[href]?.().catch(() => { /* Retry on click. */ });
+    }
     const link = (
       <Link key={href} className={selected ? "nav-item active" : "nav-item"} href={linkHref} aria-label={label} title={label}
         aria-current={isCurrent ? "page" : undefined} aria-busy={isPending || undefined} data-no-feedback
-        onNavigationStart={() => { setMenuOpen(false); setPendingModule(target); }}
+        onMouseEnter={warmRoute} onFocus={warmRoute} moduleNavigation
+        onNavigationStart={() => {
+          setMenuOpen(false);
+          setPendingModule(target);
+          clearNavigationScope();
+          if (!isCurrent) {
+            if (commonModules.includes(href)) {
+              prepareNavigationScope(linkHref, scope.organizationId, user?.id ?? "");
+            }
+            void moduleLoaders[href]?.().catch(() => { /* The router handles loading failures. */ });
+          }
+        }}
         onNavigationEnd={() => setPendingModule(current => current === target ? null : current)}>
         <Icon className="nav-icon" aria-hidden="true" /><strong>{label}</strong>
       </Link>
@@ -310,7 +393,11 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
           </div>
         </header>
         <main id="main" className="workspace" tabIndex={-1}>
-          <NavigationScope.Provider value={scope}>{children}</NavigationScope.Provider>
+          <NavigationScope.Provider value={scope}>
+            <Suspense key={activePath} fallback={<div className="management-state" role="status">正在打开栏目…</div>}>
+              {children}
+            </Suspense>
+          </NavigationScope.Provider>
         </main>
       </div>
     </div>

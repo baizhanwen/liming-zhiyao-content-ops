@@ -14,7 +14,7 @@ import type { CoreContentStrategy } from "../lib/content-strategy-policy";
 import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { topicKnowledgeSelection } from "../lib/topic-knowledge-selection";
 import type { ProductionPack } from "../lib/content-production";
-import { preferredProjectId, rememberCurrentScope, scopedFetch } from "../lib/client-scope";
+import { loadClientProjects, rememberCurrentScope, scopedFetch } from "../lib/client-scope";
 import { deliveryPlan } from "../lib/delivery-entitlements";
 import { writingIntentLabels, type WritingIntent } from "../lib/content-writing-intent";
 import { contentStatusLabels, type ContentStatus } from "../lib/content-workflow";
@@ -178,15 +178,9 @@ export function ContentProductionWorkspace({ initialOrganizationId = "", initial
         }
     }, [initialContentId, initialTopicId, loadRecommendations]);
     const loadProjects = useCallback(async (orgId: string, preferred = "") => {
-        rememberCurrentScope(orgId, "");
-        const response = await scopedFetch(`/api/projects?organizationId=${encodeURIComponent(orgId)}`);
-        if (!response.ok)
-            throw new Error(await readError(response));
-        const body = await response.json() as {
-            projects: Project[];
-        };
+        const body = await loadClientProjects<Project>(orgId, preferred);
         setProjects(body.projects);
-        const selected = preferredProjectId(body.projects, preferred);
+        const selected = body.selected;
         setProjectId(selected);
         rememberCurrentScope(orgId, selected);
         await loadWorkspace(orgId, selected);

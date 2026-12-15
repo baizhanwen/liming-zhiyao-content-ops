@@ -1,0 +1,22 @@
+.subtitle-inspection {
+  min-width: 0;
+  padding: 16px 20px;
+  border: 1px solid var(--line, #dce6e1);
+  border-radius: 12px;
+}
+.subtitle-inspection > summary { cursor: pointer; font-weight: 650; }
+.subtitle-inspection-body, .subtitle-inspection-comparison { display: grid; min-width: 0; gap: 14px; }
+.subtitle-inspection-body { margin-top: 16px; }
+.subtitle-inspection label { display: grid; gap: 6px; min-width: 0; }
+.subtitle-inspection :is(select, textarea) { width: 100%; min-width: 0; }
+.subtitle-inspection textarea { min-height: 80px; }
+.subtitle-inspection p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.subtitle-inspection-original { padding: 12px 14px; background: var(--surface-muted, #f3f7f5); border-radius: 8px; }
+.subtitle-inspection-original strong, .subtitle-inspection-frames time { color: var(--muted, #49665a); font-size: .86rem; }
+.subtitle-inspection-comparison > button { justify-self: start; }
+.subtitle-inspection-frames { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 12px; }
+.subtitle-inspection-frames figure { margin: 0; min-width: 0; }
+.subtitle-inspection-frames img { display: block; width: 100%; max-height: 240px; object-fit: contain; border-radius: 8px; background: #17231f; }
+.subtitle-inspection-frames figcaption { display: grid; justify-items: start; gap: 4px; padding-top: 4px; }
+.subtitle-inspection :is(.subtitle-inspection-actions, .subtitle-inspection-feedback) { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.subtitle-inspection button:not(.secondary-button) { color: var(--accent, #176e62); padding: 4px 8px; text-decoration: underline; text-underline-offset: 3px; }

@@ -797,6 +797,7 @@ def _module_payload(module: str, dimensions: list[dict[str, Any]], registry: lis
                     transcript_source: str, *, compact: bool = False,
                     review_context: Mapping[str, Any] | None = None,
                     upstream_context: Mapping[str, Any] | None = None,
+                    transcript_review_enabled: bool = True,
                     ) -> tuple[dict[str, Any], dict[str, Any], bool]:
     budget = _profile_budget(profile)["compact"] if compact else _profile_budget(profile)
     def input_estimate(value: Mapping[str, Any]) -> int:
@@ -862,6 +863,8 @@ def _module_payload(module: str, dimensions: list[dict[str, Any]], registry: lis
                                              if row["source"] == "ocr" and len(row["text"]) > 360}
     if upstream_context is not None:
         payload["upstream_modules"] = dict(upstream_context)
+    if not transcript_review_enabled:
+        payload["transcript_review_enabled"] = False
     prior_limit = 1_800 if profile in {"max", "deep"} else 900
     retained_prior: dict[str, Any] = {}
     for key, row in payload["prior_classifications"].items():
@@ -877,6 +880,12 @@ def _module_payload(module: str, dimensions: list[dict[str, Any]], registry: lis
     # The budget includes taxonomy/instructions/metadata, with a fixed SDK-schema
     # reserve. Exact provider usage remains in ModelCalls; this is a declared estimate.
     reserve = budget["sdk_schema_reserve_tokens"]
+    # Hundreds of pending lines can exhaust the request before a single
+    # evidence row is selected. Keep the complete review in the validator,
+    # and compact only its model-facing description when the envelope is full.
+    if (compact and module != "visual" and review_context and review_context["uncertain_segment_ids"]
+            and input_estimate(payload) + reserve + 80 >= limit):
+        payload["compact_review_gaps"] = True
     candidates = _module_candidates(registry, module)
     words = [row for row in candidates if row["source"] == "transcript"]
     word_ids = {row["id"] for row in words}
@@ -901,6 +910,32 @@ def _module_payload(module: str, dimensions: list[dict[str, Any]], registry: lis
         }}
         if input_estimate(essential_payload) + reserve <= limit:
             protected = essential
+        elif payload.get("compact_review_gaps") and module in MODULES[:2]:
+            # Long reviews leave little room for speech. Reserve the opening
+            # group and sample trusted lines across the whole timeline before
+            # spending the rest on OCR and other visual context.
+            def speech_sample(count: int) -> list[dict[str, Any]]:
+                keep = text_opening_ids | {row["id"] for row in words[:2]}
+                for slot in range(1, count - 1):
+                    index = 1 + round(slot * (len(words) - 2) / (count - 2))
+                    keep.add(words[index]["id"])
+                return [row for row in candidates if row["id"] in keep]
+
+            low, high = min(3, len(words)), min(200, len(words))
+            if text_opening and input_estimate({**payload, "evidence_registry": speech_sample(low)}) + reserve > limit:
+                payload["model_evidence_excerpts"].update({
+                    row["id"]: row["text"][:180] for row in text_opening
+                    if row["source"] == "vision" and len(row["text"]) > 180
+                })
+            while low <= high:
+                count = (low + high) // 2
+                sample = speech_sample(count)
+                probe = {**payload, "evidence_registry": sample}
+                if input_estimate(probe) + reserve <= limit:
+                    protected, essential_payload = sample, probe
+                    low = count + 1
+                else:
+                    high = count - 1
     available = max(0, limit - reserve - input_estimate(payload) - 80)
     if protected:
         protected_ids = {row["id"] for row in protected}
@@ -967,7 +1002,7 @@ def _module_payload(module: str, dimensions: list[dict[str, Any]], registry: lis
         payload["source_coverage"]["estimated_payload_tokens"] = input_estimate(payload)
 
     refresh_coverage()
-    while selected and input_estimate(payload) + reserve > limit:
+    while selected and available > 0 and input_estimate(payload) + reserve > limit:
         available = max(0, available - 100)
         selected, complete = select_evidence(available)
         refresh_coverage()
@@ -1024,6 +1059,7 @@ def build_content_analysis(
     _compact_payload: bool = False,
     review_context: Mapping[str, Any] | None = None,
     _include_retired: bool = False,
+    transcript_review_enabled: bool = True,
 ) -> dict[str, Any]:
     """Make at most four bounded calls and validate every stored semantic label."""
     if transcript_source not in {"asr", "manual"}:
@@ -1082,7 +1118,7 @@ def build_content_analysis(
         payload, evidence, complete = _module_payload(
             module, requested, module_registry, list(classifications.values()), profile, metrics,
             transcript_source, compact=_compact_payload, review_context=review_context,
-            upstream_context=upstream_context,
+            upstream_context=upstream_context, transcript_review_enabled=transcript_review_enabled,
         )
         issues: list[str] = []
         source_coverage = {key: payload["source_coverage"][key] for key in (
@@ -1264,7 +1300,7 @@ def _checked_bundle_module(
         )
         conservative_review_failure = payload.get("transcript_review") is not None and error in {
             "insufficient_evidence_modality", "first_frame_evidence_required", "opening_evidence_required",
-            "ordered_frame_group_required",
+            "ordered_frame_group_required", "known_requires_evidence",
         }
         if (valid is None and (
             conservative_review_failure or (not temporal_required and error == "insufficient_evidence_modality"
@@ -1274,7 +1310,8 @@ def _checked_bundle_module(
             # establish a known label. Retain uncertainty, never add evidence or
             # waive temporal/first-frame proof and other structural checks.
             uncertain = {**row, "state": "unknown", "tags": None, "primary_tag": None,
-                         "reason": "temporal_sequence_not_proven_by_cited_evidence" if temporal_required
+                         "reason": "classification_evidence_missing" if error == "known_requires_evidence"
+                         else "temporal_sequence_not_proven_by_cited_evidence" if temporal_required
                          else "first_frame_not_proven_by_cited_evidence" if key.startswith("visual.first_frame")
                          else "opening_not_proven_by_cited_evidence" if error == "opening_evidence_required"
                          else "required_modalities_not_cited"}
@@ -1342,8 +1379,10 @@ def build_content_analysis_bundle(
     *,
     max_workers: int = 1,
     on_module_checkpoint: Callable[[str, dict[str, Any]], None] | None = None,
+    on_partial_module_checkpoint: Callable[[str, dict[str, Any]], None] | None = None,
     on_module_failure: Callable[[str, dict[str, Any]], None] | None = None,
     resume_modules: Mapping[str, Any] | None = None,
+    resume_partial_modules: Mapping[str, Any] | None = None,
     resume_failures: Mapping[str, Any] | None = None,
     retry_module_keys: Sequence[str] | None = None,
     allow_revalidated_synthesis_cache: bool = False,
@@ -1354,8 +1393,9 @@ def build_content_analysis_bundle(
     """Use compact model calls, bounded parallelism and independently verified caches.
 
     Only the first three modules run independently (at most two in flight).
-    Synthesis sees their validated results. Checkpoints contain successful modules
-    only and are acknowledged on the caller thread before more work is submitted.
+    Synthesis sees validated upstream results. Keep displayable partial findings
+    separate from completed checkpoints, and acknowledge writes on the caller
+    thread before submitting more work.
     """
     from .content_module_protocol import (
         CompactProtocolError,
@@ -1388,9 +1428,11 @@ def build_content_analysis_bundle(
     # Checkpoint callbacks replace entries in the caller's mapping. Preserve the
     # original generation inputs while migrating dependent cache signatures.
     restored = dict(resume_modules) if isinstance(resume_modules, Mapping) else {}
+    partial_restored = dict(resume_partial_modules) if isinstance(resume_partial_modules, Mapping) else {}
     failed_candidates = resume_failures if isinstance(resume_failures, Mapping) else {}
     findings_by_module: dict[str, list[dict[str, Any]]] = {module: [] for module in MODULES}
     module_results: dict[str, dict[str, Any]] = {}
+    reused_partial_modules: list[str] = []
     completed: dict[str, Any] = {}
     errors: dict[str, Exception] = {}
 
@@ -1398,6 +1440,36 @@ def build_content_analysis_bundle(
         return not (review_context is not None and module in MODULES[:2] and not any(
             row.get("state") == "known" for row in result.get("response", {}).get("classifications", ())
         ))
+
+    def fully_covered(module: str, payload: Mapping[str, Any], result: Mapping[str, Any]) -> bool:
+        return payload["source_coverage"]["required_opening_complete"] is not False and usable_result(module, result)
+
+    def restore_partial(module: str, payload: Mapping[str, Any], signature: str | None = None) -> dict[str, Any] | None:
+        if not explicit_retry_modules:
+            return None
+        cache = partial_restored.get(module)
+        if (not isinstance(cache, Mapping) or cache.get("status") != "partial"
+                or not isinstance(cache.get("validation"), Mapping) or cache["validation"].get("passed") is not True):
+            return None
+        try:
+            if signature is None:
+                wire, _context = prepare_compact_request(module, payload)
+                signature = compact_signature(wire)
+            if cache.get("signature") != signature:
+                return None
+            response, findings = _checked_bundle_module(
+                module, cache.get("response"), cache.get("findings"), payload, base, _duration(media),
+            )
+        except (CompactProtocolError, TypeError, ValueError, KeyError):
+            return None
+        if not findings:
+            return None
+        result = {"signature": signature, "status": "partial", "validation": {"passed": True, "issues": []},
+                  "response": response, "findings": findings}
+        recovery = safe_local_recovery(cache.get("local_recovery"))
+        if recovery:
+            result["local_recovery"] = recovery
+        return result
 
     def prepare(module: str, *, include_retired: bool = False) -> dict[str, Any] | None:
         requested = [row for row in definitions.values() if row["module"] == module
@@ -1411,9 +1483,8 @@ def build_content_analysis_bundle(
         payload, evidence, _complete = _module_payload(
             module, requested, registry, list(base.values()), profile, metrics,
             transcript_source, compact=True, review_context=review_context,
+            transcript_review_enabled=transcript_review_enabled,
         )
-        if not transcript_review_enabled:
-            payload["transcript_review_enabled"] = False
         available = {row["id"] for row in requested
                      if _dimension_acquired(row, list(evidence.values()))}
         payload["dimensions"] = [row for row in payload["dimensions"] if row["id"] in available]
@@ -1478,6 +1549,7 @@ def build_content_analysis_bundle(
                 media, transcript, visuals, previous_request, profile=profile, metrics=metrics,
                 transcript_source=transcript_source, _compact_payload=True,
                 review_context=review_context, _include_retired=True,
+                transcript_review_enabled=transcript_review_enabled,
             )
         elif any(definitions[key]["module"] == module
                  for key in RETIRED_DIMENSION_IDS & definitions.keys()):
@@ -1531,6 +1603,11 @@ def build_content_analysis_bundle(
             except (CompactProtocolError, TypeError, ValueError, KeyError):
                 # A source match still requires all current semantic checks.
                 pass
+        if module not in explicit_retry_modules:
+            partial = restore_partial(module, payload, signature)
+            if partial is not None:
+                return partial, True
+
         def checked(raw: Any, source: str) -> tuple[dict[str, Any], bool]:
             recovery: list[dict[str, Any]] = []
             decoded, findings = decode_compact_response(raw, context, local_recovery=recovery)
@@ -1649,9 +1726,9 @@ def build_content_analysis_bundle(
             repairs = []
             for future in done:
                 module = pending.pop(future)
+                payload = plans_by_key[module]
                 try:
                     result, reused = future.result()
-                    completed[module] = result
                 except Exception as error:  # noqa: BLE001 - isolate module failures
                     candidate = getattr(error, "_compact_failure_candidate", None)
                     if candidate is not None and on_module_failure is not None:
@@ -1664,14 +1741,26 @@ def build_content_analysis_bundle(
                     repair = getattr(error, "_compact_repair", None)
                     if callable(repair):
                         repairs.append((module, repair))
-                    else:
+                        continue
+                    result = restore_partial(module, payload)
+                    if result is None:
                         errors[module] = error
-                else:
-                    if on_module_checkpoint is not None and not reused and (
-                        plans_by_key[module]["source_coverage"]["required_opening_complete"] is not False
-                    ) and usable_result(module, result):
+                        continue
+                    reused = True
+                complete = fully_covered(module, payload, result)
+                # An explicit retry may still have the same coverage gap. Keep
+                # findings already reviewed for this exact request unless the
+                # retry produces a result eligible for the completed cache.
+                if not reused and not complete and (previous := restore_partial(module, payload, result["signature"])):
+                    result, reused = previous, True
+                completed[module] = result
+                if reused and result["status"] == "partial":
+                    reused_partial_modules.append(module)
+                if not reused:
+                    callback = on_module_checkpoint if complete else on_partial_module_checkpoint
+                    if callback is not None and (complete or result["findings"]):
                         try:
-                            on_module_checkpoint(module, result)
+                            callback(module, result if complete else {**result, "status": "partial"})
                         except BaseException:
                             for other in pending:
                                 other.cancel()
@@ -1692,8 +1781,6 @@ def build_content_analysis_bundle(
     checkpoint_error: BaseException | None = None
     def canonical_request(module: str, payload: dict[str, Any], _output_tokens: int) -> dict[str, Any]:
         nonlocal synthesis_checkpoint, synthesis_failure, checkpoint_error
-        if not transcript_review_enabled:
-            payload["transcript_review_enabled"] = False
         if module == "synthesis":
             def upstream_inapplicable(key: str) -> bool:
                 return all(base[row["id"]]["state"] == "not_applicable"
@@ -1741,16 +1828,14 @@ def build_content_analysis_bundle(
             if module == "synthesis" and not reused:
                 synthesis_checkpoint = result
         findings_by_module[module] = result["findings"]
-        # A structurally valid response with incomplete required opening inputs is
-        # still displayed as partial and is never checkpointed for paid-call reuse.
-        if payload["source_coverage"]["required_opening_complete"] is not False and usable_result(module, result):
+        if fully_covered(module, payload, result) and result["status"] == "completed":
             module_results[module] = result
         return result["response"]
 
     content = build_content_analysis(
         media, transcript, visuals, canonical_request, profile=profile,
         metrics=metrics, transcript_source=transcript_source, _compact_payload=True,
-        review_context=review_context,
+        review_context=review_context, transcript_review_enabled=transcript_review_enabled,
     )
     content["methodology"]["transcript_basis"] = transcript_basis
     if checkpoint_error is not None:
@@ -1761,6 +1846,7 @@ def build_content_analysis_bundle(
         on_module_checkpoint("synthesis", synthesis_checkpoint)
     return {"content_analysis": content, "findings_by_module": findings_by_module,
             "module_results": module_results,
+            "reused_partial_modules": reused_partial_modules,
             "local_recovery": {module: safe_local_recovery(result.get("local_recovery"))
                                for module, result in completed.items() if result.get("local_recovery")}}
 

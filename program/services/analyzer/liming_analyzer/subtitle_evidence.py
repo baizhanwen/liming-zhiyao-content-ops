@@ -45,12 +45,20 @@ def _samples(segment):
     return sorted({segment.start_ms + int((i + 0.5) * duration / count) for i in range(count)})
 
 
-def _read_lines(frame, timestamp, color, path, ocr):
+def read_frame_at(capture, timestamp_ms: int):
+    import cv2
+
+    capture.set(cv2.CAP_PROP_POS_MSEC, timestamp_ms)
+    ok, frame = capture.read()
+    return frame if ok else None
+
+
+def caption_strip(frame, *, color: bool = False, top_fraction: float = .73):
     import cv2
     import numpy as np
 
     height, width = frame.shape[:2]
-    top = int(height * .73)
+    top = int(height * top_fraction)
     strip = frame[top:, :]
     scale = min(1, 1000 / width)
     if color:
@@ -58,7 +66,14 @@ def _read_lines(frame, timestamp, color, path, ocr):
         # Map all saturated glyphs to one ink colour before line detection.
         hsv = cv2.cvtColor(strip, cv2.COLOR_BGR2HSV)
         strip = 255 - cv2.inRange(hsv, np.array([0, 115, 85]), np.array([180, 255, 255]))
-    strip = cv2.resize(strip, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    return cv2.resize(strip, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA), scale, top
+
+
+def _read_lines(frame, timestamp, color, path, ocr):
+    import cv2
+
+    height, width = frame.shape[:2]
+    strip, scale, top = caption_strip(frame, color=color)
     if not cv2.imwrite(str(path), strip):
         return []
     try:
@@ -361,9 +376,8 @@ def recover_burned_subtitles(video_path: Path, transcript: TranscriptOutput, *, 
                     source = segments[idx]
                     times = _samples(source)
                     t = times[len(times) // 2]
-                    cap.set(cv2.CAP_PROP_POS_MSEC, t)
-                    ok, frame = cap.read()
-                    lines = _read_lines(frame, t, color, path, ocr) if ok else []
+                    frame = read_frame_at(cap, t)
+                    lines = _read_lines(frame, t, color, path, ocr) if frame is not None else []
                     cache[(t, color)] = lines
                     probes.append((pos, source.text, lines))
                 track = _choose_track({color: probes})
@@ -380,9 +394,8 @@ def recover_burned_subtitles(video_path: Path, transcript: TranscriptOutput, *, 
                     if (t, color) in cache:
                         rows.extend(cache[t, color])
                         continue
-                    cap.set(cv2.CAP_PROP_POS_MSEC, t)
-                    ok, frame = cap.read()
-                    if ok:
+                    frame = read_frame_at(cap, t)
+                    if frame is not None:
                         rows.extend(_read_lines(frame, t, color, path, ocr))
                 details = {}
                 # Only an independently decoded cue at the same source interval can

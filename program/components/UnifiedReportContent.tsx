@@ -60,10 +60,11 @@ export function UnifiedReportContent({ view, assets, canLocate, onLocate, onCopy
     return <details className="report-evidence"><summary>查看依据 <span>{rows.length}</span></summary><div>{rows.map(row => {
       const frame = row.asset_ref ? row : view.evidence.find(item => item.source === "frame" && item.start_ms === row.start_ms && item.asset_ref);
       const asset = frame?.asset_ref ? assetById.get(frame.asset_ref) : null;
-      return <article key={row.id}><header>{row.start_ms !== null && canLocate ? <button type="button" onClick={() => onLocate(row.start_ms!)}>{contentTimeLabel(row.start_ms)} · 跳转播放</button> : <span>{contentTimeLabel(row.start_ms)}</span>}<small>{row.source === "transcript" ? view.legacy || view.scriptStatus === "original" ? "原始转写" : "校正文案" : row.source === "ocr" ? "画面文字" : "画面依据"}</small></header><p>{row.text}</p>{asset && <a href={asset} target="_blank" rel="noreferrer"><EvidenceImage src={asset} alt={`${contentTimeLabel(row.start_ms)} 的原片画面`} /></a>}</article>;
+      return <article key={row.id}><header>{row.start_ms !== null && canLocate ? <button type="button" onClick={() => onLocate(row.start_ms!)}>{contentTimeLabel(row.start_ms)} · 跳转播放</button> : <span>{contentTimeLabel(row.start_ms)}</span>}<small>{row.source === "transcript" ? view.scriptOrganized ? "口播稿" : view.legacy || view.scriptStatus === "original" ? "原始转写" : "校正文案" : row.source === "ocr" ? "画面文字" : "画面依据"}</small></header><p>{row.text}</p>{asset && <a href={asset} target="_blank" rel="noreferrer"><EvidenceImage src={asset} alt={`${contentTimeLabel(row.start_ms)} 的原片画面`} /></a>}</article>;
     })}</div></details>;
   }
-  const scriptSection = <>{manuscript ?? <ManuscriptCard onCopy={onCopyScript} canCopy={canCopyScript && !busy}>
+  const scriptSection = <>{manuscript ?? <ManuscriptCard title={view.scriptOrganized ? "AI 整理口播稿" : undefined} onCopy={onCopyScript} canCopy={canCopyScript && !busy}>
+      {view.scriptFallbackNote && <p className="report-section-message">{view.scriptFallbackNote}</p>}
       <div className="report-manuscript">{view.script.map((paragraph, index) => <p key={index}>{paragraph}</p>)}</div>
     </ManuscriptCard>}
     {(["not_applicable", "failed"].includes(view.scriptStatus) || view.reviews.length > 0 || view.changes.length > 0 || retryFeedback?.module === "canonical") && <section className="report-script report-script-review" aria-label="口播采用方式与核对">

@@ -520,7 +520,13 @@ def analyze_unified(analyzer: Any, job: Any, media: Any, transcript: Any, visual
 
     def module_completed(module: str, value: dict[str, Any]) -> None:
         with lock:
-            progress["modules"][module] = value
+            if value["status"] == "partial":
+                partial = progress.get("partial_modules")
+                progress["partial_modules"] = {**(partial if isinstance(partial, Mapping) else {}), module: value}
+            else:
+                progress["modules"][module] = value
+                if isinstance(progress.get("partial_modules"), dict):
+                    progress["partial_modules"].pop(module, None)
             if isinstance(progress.get("failed_modules"), dict):
                 progress["failed_modules"].pop(module, None)
             checkpoint()
@@ -536,8 +542,10 @@ def analyze_unified(analyzer: Any, job: Any, media: Any, transcript: Any, visual
     bundle = build_content_analysis_bundle(media, canonical_transcript, visuals, classify, profile=profile,
         metrics=build_content_metrics(media, transcript, visuals),
         transcript_source="manual" if job.source.get("manual_transcript") else "asr",
-        max_workers=2, on_module_checkpoint=module_completed, on_module_failure=module_failed,
-        resume_modules=progress.get("modules"), resume_failures=progress.get("failed_modules"), retry_module_keys=tuple(targets),
+        max_workers=2, on_module_checkpoint=module_completed, on_partial_module_checkpoint=module_completed,
+        on_module_failure=module_failed, resume_modules=progress.get("modules"),
+        resume_partial_modules=progress.get("partial_modules"), resume_failures=progress.get("failed_modules"),
+        retry_module_keys=tuple(targets),
         allow_revalidated_synthesis_cache=bool(targets and "canonical" not in targets
             and existing.get("source_signature") == signature and existing.get("protocol_version") == PIPELINE_VERSION))
     modules_ms = round((time.monotonic() - modules_started) * 1000)
@@ -554,6 +562,8 @@ def analyze_unified(analyzer: Any, job: Any, media: Any, transcript: Any, visual
                     for index, row in enumerate(findings_by_module.get(module, []), 1)]
         diag = diagnostics.get("content_classification:" + module, _empty_diagnostics(
             reused=module in bundle.get("module_results", {}) and module in existing.get("modules", {})))
+        if module in bundle["reused_partial_modules"]:
+            diag = {**diag, "reused": True}
         if bundle.get("local_recovery", {}).get(module):
             diag = {**diag, "local_recovery": bundle["local_recovery"][module]}
         status = state["status"]

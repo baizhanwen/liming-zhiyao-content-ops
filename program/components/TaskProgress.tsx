@@ -18,9 +18,14 @@ export default function TaskProgress({task, connection, snapshotAt, onRefresh, o
   className?: string;
 }) {
   const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer);}, [task.id]);
   const view = taskProgressView(task, connection, snapshotAt, now);
-  const refreshLabel = snapshotAt == null ? "尚未成功读取本任务状态"
+  useEffect(() => {
+    if (view.terminal) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [task.id, view.terminal]);
+  const refreshLabel = view.terminal && snapshotAt != null ? `记录读取时间：${new Date(snapshotAt).toLocaleTimeString("zh-CN", {hour12: false})}`
+    : snapshotAt == null ? "尚未成功读取本任务状态"
     : `最近成功刷新：${new Date(snapshotAt).toLocaleTimeString("zh-CN", {hour12: false})}（${formatElapsedSeconds(view.snapshotAge)}前）`;
   const detail = <p className={styles.detail}>{taskProgressPhases[view.phase] && <strong>{taskProgressPhases[view.phase]} · </strong>}{view.detail}</p>;
   const metrics = view.metricItems.length > 0 && <ul className={styles.metrics}>{view.metricItems.slice(0, compact ? 3 : 10).map(item => <li key={item}>{item}</li>)}</ul>;
@@ -34,8 +39,8 @@ export default function TaskProgress({task, connection, snapshotAt, onRefresh, o
     {view.workerLabel && <p className={styles.worker}>{view.workerLabel}</p>}
     {view.waitingLabel && <p className={styles.wait}>等待{view.waitingLabel}返回下一步结果，当前调用没有可测量的生成百分比。</p>}
     {compact && view.terminal && metrics}
-    {!connectionWarning && <p className={styles.worker}>{snapshotAt != null ? "状态连接正常，定时刷新中。" : "实时状态尚未读取。"}</p>}
-    <div className={styles.freshness}><small>{refreshLabel}</small>{view.activityAge != null && <small>最近真实进展：{formatElapsedSeconds(view.activityAge)}前</small>}</div>
+    {!connectionWarning && !view.terminal && <p className={styles.worker}>{snapshotAt != null ? "状态连接正常，定时刷新中。" : "实时状态尚未读取。"}</p>}
+    <div className={styles.freshness}><small>{refreshLabel}</small>{!view.terminal && view.activityAge != null && <small>最近真实进展：{formatElapsedSeconds(view.activityAge)}前</small>}</div>
   </>;
   return <section className={`${styles.card}${compact ? ` ${styles.compact}` : ""} ${className}`} aria-label="当前任务进度" data-status={task.status}>
     <div className={styles.heading}>

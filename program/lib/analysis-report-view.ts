@@ -28,7 +28,7 @@ export type ReportClassificationView = {
 };
 export type ReportSectionView = { key: UnifiedModuleKey; name: string; status: string; reason: string | null; findings: ReportFindingView[]; classifications: ReportClassificationView[] };
 export type ScriptReviewView = { sourceId: string; startMs: number; endMs: number; original: string; candidate: string | null; reason: string };
-export type AnalysisReportView = { legacy: boolean; invalid: boolean; complete: boolean; summary: string; sections: ReportSectionView[]; script: string[]; scriptStatus: string; reviews: ScriptReviewView[]; changes: Array<{ sourceId: string; before: string; after: string; evidenceIds: string[]; basis?: string }>; evidence: ContentEvidence[]; content: ReturnType<typeof readContentAnalysis>; unified: ReturnType<typeof readUnifiedReport> };
+export type AnalysisReportView = { legacy: boolean; invalid: boolean; complete: boolean; summary: string; sections: ReportSectionView[]; script: string[]; scriptStatus: string; scriptOrganized: boolean; scriptFallbackNote: string | null; reviews: ScriptReviewView[]; changes: Array<{ sourceId: string; before: string; after: string; evidenceIds: string[]; basis?: string }>; evidence: ContentEvidence[]; content: ReturnType<typeof readContentAnalysis>; unified: ReturnType<typeof readUnifiedReport> };
 const legacyGroups: Record<UnifiedModuleKey, Array<[string, string]>> = {
   text_topic_structure_audience: [["hook", "开头"], ["hook_analysis", "开头设计"], ["structure", "结构"], ["audience", "目标人群"]],
   text_expression_value: [["language", "文案表达"], ["emotion_curve", "文案情绪"], ["viral_points", "内容价值"], ["conversion_design", "行动引导"]],
@@ -126,6 +126,7 @@ function legacyCtaFindings(report: Record<string, unknown>, evidence: ContentEvi
 export function analysisReportView(schema: string, body: unknown): AnalysisReportView {
   const report = record(body) ?? {}, content = readContentAnalysis(body), unified = readUnifiedReport(body);
   const canonical = unified?.canonical;
+  const scriptOrganized = unified?.version === "unified-report.v2" && unified.outcome.manuscript === "organized";
   const scriptSet = record(report.spoken_script_set), corrected = record(scriptSet?.corrected_original) ?? record(scriptSet?.faithful_full);
   const reviewed = unified?.version === "unified-report.v2" ? unified.canonical : null;
   const reviews = reviewed?.segments.filter(row => row.review_status === "needs_review").map(row => ({ sourceId: row.source_segment_id, startMs: row.start_ms, endMs: row.end_ms, original: row.original_text, candidate: row.candidate_text, reason: manuscriptReviewReason(row.issues) })) ?? [];
@@ -157,7 +158,8 @@ export function analysisReportView(schema: string, body: unknown): AnalysisRepor
     if (!sectionRecord && key === "text_expression_value") for (const finding of legacyCtaFindings(report, evidence)) {
       if (!used.has(finding.text)) { used.add(finding.text); findings.push(finding); }
     }
-    const failure = sectionRecord?.diagnostics.failure_kind === "canonical_failed" ? "canonical_failed"
+    const failure = sectionRecord?.reason === "input_budget_exceeded" ? "input_budget"
+      : sectionRecord?.diagnostics.failure_kind === "canonical_failed" ? "canonical_failed"
       : sectionRecord?.reason === "upstream_module_failed" ? "upstream_module_failed"
         : sectionRecord?.reason === "not_requested" ? "not_requested"
         : sectionRecord?.diagnostics.failure_kind || (sectionRecord?.status === "failed" ? sectionRecord.reason : legacyState?.status === "failed" ? legacyState.reason : null);
@@ -165,11 +167,15 @@ export function analysisReportView(schema: string, body: unknown): AnalysisRepor
       reason: failure ? reportFailureNames[failure] || "本模块未完成" : sectionRecord?.status === "not_applicable" ? reportFailureNames[sectionRecord.reason || ""] || "本素材不适用这一项" : null, findings, classifications };
   });
   const meta = record(report.analysis_meta), audit = record(meta?.quality_audit);
+  const fallback = meta?.transcript_cleanup_fallback_segments;
+  const scriptFallbackNote = (scriptOrganized || scriptStatus === "original" && meta?.transcript_review_method === "contextual_cleanup") && typeof fallback === "number" && Number.isSafeInteger(fallback) && fallback > 0
+    ? fallback === canonical?.segments.length ? "本次整理未完成，分析使用原始转写。" : `有 ${fallback} 段整理未完成，分析使用了这些段落的原始转写。`
+    : null;
   const newSchema = ["analysis.v11", "analysis.v12"].includes(schema);
   return { legacy: !unified, invalid: newSchema && !unified,
     complete: newSchema && !unified ? false : unified ? unified.status === "complete" : audit?.acceptance_passed === true,
-    summary: unified?.summary || texts(report.summary).join("\n"), sections, script, scriptStatus, reviews,
-    changes: reviewed ? reviewed.segments.filter(row => row.review_status === "accepted" && row.original_text !== row.text).map(row => ({ sourceId: row.source_segment_id, before: row.original_text, after: row.text, evidenceIds: row.evidence_ids,
+    summary: unified?.summary || texts(report.summary).join("\n"), sections, script, scriptStatus, scriptOrganized, scriptFallbackNote, reviews,
+    changes: reviewed && !scriptOrganized ? reviewed.segments.filter(row => row.review_status === "accepted" && row.original_text !== row.text).map(row => ({ sourceId: row.source_segment_id, before: row.original_text, after: row.text, evidenceIds: row.evidence_ids,
       basis: correctionBasis(row.original_text, row.text, row.evidence_ids) }))
       : unified?.version === "unified-report.v1" ? unified.canonical.changes.map(row => ({ sourceId: row.source_segment_id, before: row.before, after: row.after, evidenceIds: row.evidence_ids })) : [],
     evidence, content, unified };
@@ -230,7 +236,8 @@ export function unifiedReportMarkdown(title: string, view: AnalysisReportView, c
   if (view.scriptStatus === "original") lines.push("口播采用方式：原始转写。未启用自动校对或生成纠错候选。", "");
   if (currentManuscript?.length) lines.push("## 完整口播稿", "", "此处采用当前口播稿。下文分析与依据对应所选报告版本。", "",
     ...currentManuscript.flatMap(text => [text, ""]));
-  else if (view.script.length) lines.push(view.scriptStatus === "failed" ? "## 待核对口播候选稿" : "## 完整口播稿", "",
+  else if (view.script.length) lines.push(view.scriptOrganized ? "## AI 整理口播稿" : view.scriptStatus === "failed" ? "## 待核对口播候选稿" : "## 完整口播稿", "",
+    ...(view.scriptFallbackNote ? [view.scriptFallbackNote, ""] : []),
     ...(view.reviews.length ? ["待核对位置保留原始转写，未采用未经确认的候选改写。", ""] : view.scriptStatus === "failed" ? ["校正稿尚未通过核对，以下内容保留为候选稿。", ""] : []), ...view.script.flatMap(text => [text, ""]));
   const evidence = new Map(view.evidence.map(row => [row.id, row]));
   for (const section of view.sections) {

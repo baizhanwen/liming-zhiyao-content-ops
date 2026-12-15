@@ -15,6 +15,62 @@ test("actual Python v12 accepts safe completed modules while retaining one expli
   assert.equal(f.load("lib/analysis-quality.ts").assessAnalysisQuality("analysis.v13", report).accepted, false);
 });
 
+test("the organized manuscript is usable without claiming legacy verification", t => {
+  const f = runtimeFixture(t);
+  const report = JSON.parse(readFileSync(new URL("./fixtures/unified-analysis-original.json", import.meta.url), "utf8"));
+  const { canonical, outcome, methodology } = report.unified_report;
+  Object.assign(canonical, { status: "completed" });
+  for (const row of canonical.segments) row.review_status = "accepted";
+  canonical.segments[0].original_text += " 2024 年。";
+  Object.assign(outcome, { manuscript: "organized" });
+  Object.assign(methodology, { transcript_review_method: "contextual_cleanup", transcript_basis: "canonical" });
+  report.content_analysis.methodology.transcript_basis = "canonical";
+  report.spoken_script_set.corrected_original.status = "completed";
+  Object.assign(report.analysis_meta, { transcript_review_enabled: true, transcript_review_method: "contextual_cleanup", transcript_cleanup_fallback_segments: 1 });
+  const { assessAnalysisQuality } = f.load("lib/analysis-quality.ts");
+  const { analysisReportView, unifiedReportMarkdown } = f.load("lib/analysis-report-view.ts");
+  const quality = assessAnalysisQuality("analysis.v12", report);
+  assert.equal(quality.accepted, true, quality.issues.join("；"));
+  assert.equal(quality.manuscriptStatus, "organized");
+  const view = analysisReportView("analysis.v12", report);
+  assert.deepEqual(view.changes, []);
+  assert.deepEqual(view.reviews, []);
+  assert.match(unifiedReportMarkdown("测试", view), /AI 整理口播稿[\s\S]+有 1 段整理未完成/);
+  assert.equal(f.load("lib/unified-report.ts").projectSafeAnalysisReport(report).spoken_script.join(""), report.spoken_script.join(""));
+  delete methodology.transcript_review_method;
+  assert.equal(assessAnalysisQuality("analysis.v12", report).accepted, false);
+});
+
+test("v12 preserves long per-segment review summaries only when every issue matches its source", t => {
+  const f = runtimeFixture(t), report = structuredClone(produced);
+  const { readUnifiedReport, projectSafeAnalysisReport } = f.load("lib/unified-report.ts");
+  const { canonical, outcome } = report.unified_report;
+  const review = report.content_analysis.methodology.transcript_review;
+  const pending = canonical.segments[1];
+  for (let i = 0; i < 307; i++) {
+    const source_segment_id = "transcript:" + String(i + 4).padStart(4, "0");
+    const start_ms = 6000 + i * 1000;
+    const range = { source_segment_id, start_ms, end_ms: start_ms + 900 };
+    const issues = i < 43 ? ["not_reviewed", "model_declared_uncertain"] : ["not_reviewed"];
+    canonical.segments.push({ ...pending, ...range, issues, evidence_ids: [] });
+    review.uncertain_segment_ids.push(source_segment_id);
+    review.uncertain_ranges.push(range);
+  }
+  Object.assign(report.content_analysis.metrics.media, { duration_ms: 313000, duration_seconds: 313 });
+  review.total_segments = canonical.segments.length;
+  outcome.review_segment_count = review.uncertain_segment_ids.length;
+  canonical.validation.issues = canonical.segments.flatMap(row => row.issues.map(issue => row.source_segment_id + ":" + issue));
+  const original = JSON.stringify(report);
+  const read = readUnifiedReport(report);
+  assert.equal(read?.canonical.validation.issues.length, 351);
+  assert.equal(read.outcome.review_segment_count, 308);
+  assert.equal(projectSafeAnalysisReport(report).spoken_script.length, 2);
+  assert.equal(JSON.stringify(report), original);
+
+  canonical.validation.issues[350] = "transcript:0001:not_reviewed";
+  assert.equal(readUnifiedReport(report), null);
+});
+
 for (const [name, mutate] of [
   ["unverified original in legacy full script", report => report.spoken_script.push(report.unified_report.canonical.segments[1].original_text)],
   ["legacy corrected entry falsely completed", report => { report.spoken_script_set.corrected_original.status = "completed"; }],

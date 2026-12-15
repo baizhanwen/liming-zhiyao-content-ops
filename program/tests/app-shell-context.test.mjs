@@ -14,7 +14,8 @@ test("app shell resolves the real member and current project on every route", as
   ]);
 
   assert.doesNotMatch(shell, /澄川管理咨询|>LX</);
-  assert.match(shell, /fetch\("\/api\/organizations"\)/);
+  assert.match(shell, /await fetchClientOrganizations\("shell"\)/);
+  assert.match(scope, /fetch\("\/api\/organizations"\)/);
   assert.match(shell, /project\?\.name \|\| "尚未选择企业空间"/);
   assert.match(shell, /avatarText\(user\?\.displayName/);
   assert.match(organizations, /currentUser: \{ id: user\.id, email: user\.email, displayName:/);

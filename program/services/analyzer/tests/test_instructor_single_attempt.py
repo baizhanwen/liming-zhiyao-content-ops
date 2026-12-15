@@ -43,6 +43,8 @@ class SyntheticTransport:
                        if message["role"] == "user" and message["content"].startswith("{"))
         if "m" in payload:
             task = "content_classification:" + payload["m"]
+        elif set(payload) == {"text"}:
+            task = "canonical_review"
         elif payload.get("protocol_version") == "canonical-transcript.v2":
             task = "canonical_repair" if any("previous_uncertain" in row for row in payload["segments"]) else "canonical_review"
         else:
@@ -67,6 +69,8 @@ class SyntheticTransport:
                 value["c"][0]["e"] = list(range(30))
         elif task == "canonical_transcript":
             value = {"segments": [{"s": row["s"], "t": row["t"]} for row in payload["segments"]]}
+        elif set(payload) == {"text"}:
+            value = {"text": payload["text"]}
         else:
             value = {"patches": [], "uncertain": [{"s": 2, "reason": "仍需听原片核对"}]
                      if self.pending_after_length else [], "punctuation": []}
@@ -203,6 +207,11 @@ def test_reviewed_actual_instructor_length_retry_is_outer_bounded_and_increases_
     result, transport, ledger, _cp = run_pipeline(reviewed=True, plans={task: ["length"]}, pending_after_length=task == "canonical_review")
     requests = [row["body"] for row in transport.requests if row["task"] == task]
     budgets = [row["max_completion_tokens"] for row in requests]
+    if task == "canonical_review":
+        assert budgets == [6000]
+        assert result.report["unified_report"]["outcome"]["manuscript"] == "original"
+        assert all(row["task"] != "canonical_repair" for row in transport.requests)
+        return
     assert len(budgets) == 2 and budgets[0] < budgets[1] <= 6000
     assert all(row["task"] != "canonical_repair" for row in transport.requests)
     assert len([row for row in ledger.events if row["task"] == task and row["status"] == "started"]) == 2

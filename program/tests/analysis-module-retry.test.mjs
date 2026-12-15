@@ -188,6 +188,76 @@ for (const variant of ["same", "language", "fullText", "segments", "confidence",
   assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM video_analyses").get().n, 2, "Both partial and retried reports stay available");
 });
 
+for (const losesVisual of [true, false]) test(`a v12 section retry ${losesVisual ? "retains the prior report on regression" : "can publish a result that preserves other sections"}`, async t => {
+  const f = await fixture(t);
+  const failModule = (report, key, kind) => {
+    const issue = `${key}:${kind}`;
+    report.unified_report.status = report.content_analysis.status = report.unified_report.outcome.report = "partial";
+    report.unified_report.validation = report.content_analysis.validation = { passed: false, issues: [...report.unified_report.validation.issues, issue] };
+    Object.assign(report.content_analysis.module_status[key], { status: "failed", reason: kind, validation: { passed: false, issues: [kind] } });
+    const section = report.unified_report.sections.find(row => row.key === key);
+    Object.assign(section, { status: "failed", reason: kind, findings: [] });
+    section.diagnostics.failure_kind = kind === "not_requested" ? null : kind === "upstream_module_failed" ? "evidence_invalid" : kind;
+  };
+  const previous = structuredClone(reviewed), candidate = structuredClone(reviewed);
+  const topic = "text_topic_structure_audience";
+  failModule(previous, topic, "schema_invalid");
+  if (losesVisual) {
+    failModule(candidate, "visual", "not_requested");
+    failModule(candidate, "synthesis", "upstream_module_failed");
+  }
+  const read = f.load("lib/unified-report.ts").readUnifiedReport;
+  assert.ok(read(previous));
+  assert.ok(read(candidate));
+  const checkpoint = structuredClone(f.checkpoint);
+  Object.assign(checkpoint.unified_progress, { version: "unified-progress.v2", protocol_version: "unified-analysis.v2", source_signature: previous.unified_report.source_signature });
+  f.sqlite.prepare("UPDATE analysis_jobs SET checkpoint_json=? WHERE id=?").run(JSON.stringify(checkpoint), f.jobId);
+  f.sqlite.prepare("DELETE FROM video_analyses WHERE analysis_job_id=?").run(f.jobId);
+  f.saveReport(previous, "analysis.v12");
+  const before = f.sqlite.prepare("SELECT id,report_json FROM video_analyses").get();
+  const retry = await f.retry({ moduleKeys: [topic] });
+  assert.equal(retry.status, 200, await retry.clone().text());
+  f.sqlite.prepare("UPDATE analysis_jobs SET status='analyzing',lease_owner='module-worker',lease_expires_at=? WHERE id=?").run(new Date(Date.now() + 60_000).toISOString(), f.jobId);
+  const complete = () => f.load("app/api/internal/analysis-jobs/[jobId]/complete/route.ts").POST(new Request("http://localhost/complete", {
+    method: "POST", headers: { authorization: "Bearer synthetic-service-token", "content-type": "application/json" },
+    body: JSON.stringify({ workerId: "module-worker", resultKey: "module:preserved-report", version: 1, analysis: { schemaVersion: "analysis.v12", report: candidate, confidence: 80 } }),
+  }), { params: Promise.resolve({ jobId: f.jobId }) });
+  const response = await complete();
+  assert.equal(response.status, 200, await response.clone().text());
+  const job = f.sqlite.prepare("SELECT status,error_code,lease_owner,checkpoint_json FROM analysis_jobs WHERE id=?").get(f.jobId);
+  assert.equal(job.lease_owner, null);
+  assert.equal(job.status, losesVisual ? "partial" : "completed");
+  assert.equal(job.error_code, losesVisual ? "ANALYSIS_RETRY_REPORT_RETAINED" : null);
+  assert.equal(f.sqlite.prepare("SELECT COUNT(*) n FROM video_analyses").get().n, losesVisual ? 1 : 2);
+  assert.deepEqual(f.sqlite.prepare("SELECT id,report_json FROM video_analyses WHERE id=?").get(before.id), before);
+  assert.equal((await (await complete()).json()).idempotent, true);
+  if (losesVisual) {
+    assert.equal(JSON.parse(job.checkpoint_json).retry_module_keys, null);
+    assert.equal((await f.retry({ moduleKeys: [topic] })).status, 200, "Preserving the previous report must not block another targeted retry");
+  }
+});
+
+test("resuming over-budget content reuses accepted speech without automatically reviewing the other sentences", async t => {
+  const f = await fixture(t), report = structuredClone(reviewed), checkpoint = structuredClone(f.checkpoint);
+  const topic = "text_topic_structure_audience";
+  report.unified_report.status = report.content_analysis.status = report.unified_report.outcome.report = "partial";
+  const failure = { passed: false, issues: [`${topic}:input_budget_exceeded`] };
+  report.unified_report.validation = report.content_analysis.validation = failure;
+  Object.assign(report.content_analysis.module_status[topic], { status: "failed", reason: "input_budget_exceeded", validation: failure });
+  const section = report.unified_report.sections.find(row => row.key === topic);
+  Object.assign(section, { status: "failed", reason: "input_budget_exceeded", findings: [] });
+  Object.assign(section.diagnostics, { failure_kind: "schema_invalid", attempts: 0 });
+  Object.assign(checkpoint.unified_progress, { version: "unified-progress.v2", protocol_version: "unified-analysis.v2", source_signature: report.unified_report.source_signature });
+  f.sqlite.prepare("UPDATE analysis_jobs SET checkpoint_json=? WHERE id=?").run(JSON.stringify(checkpoint), f.jobId);
+  f.saveReport(report, "analysis.v12", "2099-01-01");
+  const response = await f.retry();
+  assert.equal(response.status, 200, await response.clone().text());
+  const { job } = await response.json();
+  assert.deepEqual(job.moduleKeys, [topic]);
+  const saved = JSON.parse(f.sqlite.prepare("SELECT checkpoint_json FROM analysis_jobs WHERE id=?").get(f.jobId).checkpoint_json);
+  assert.equal(saved.retry_review_segment_ids, null);
+});
+
 async function revalidationFixture(t) {
   const f = await fixture(t), report = unifiedAnalysisReportFixture(), checkpoint = structuredClone(f.checkpoint);
   checkpoint.unified_progress.source_signature = report.unified_report.source_signature;

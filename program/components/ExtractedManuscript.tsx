@@ -23,6 +23,6 @@ export function useManuscriptAsset(url?: string) {
   return { result: result?.url === url ? result : null, retry: () => { setResult(null); setAttempt(n => n + 1); } };
 }
 
-export function ManuscriptCard({ children, onCopy, canCopy }: { children: ReactNode; onCopy: () => void; canCopy: boolean }) {
-  return <section className="report-script" id="report-script"><header><div><span className="section-kicker">可复制文案</span><h2>完整口播稿</h2></div><button className="primary-button" type="button" disabled={!canCopy} onClick={onCopy}>复制口播稿</button></header>{children}</section>;
+export function ManuscriptCard({ children, onCopy, canCopy, title = "完整口播稿" }: { children: ReactNode; onCopy: () => void; canCopy: boolean; title?: string }) {
+  return <section className="report-script" id="report-script"><header><div><span className="section-kicker">可复制文案</span><h2>{title}</h2></div><button className="primary-button" type="button" disabled={!canCopy} onClick={onCopy}>复制口播稿</button></header>{children}</section>;
 }

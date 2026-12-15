@@ -88,7 +88,7 @@ async function routeFixture(t) {
   const post = (path, body = {}) => f.load(`app/api/${path.replace(jobId, "[jobId]")}/route.ts`).POST(new Request(`http://localhost/api/${path}`, { method: "POST", headers: { authorization: "Bearer synthetic-service-token", "content-type": "application/json" }, body: JSON.stringify(body) }), { params: Promise.resolve({ jobId }) });
   const claim = () => post("internal/analysis-jobs/claim", { workerId: "test-worker", leaseSeconds: 300 });
   const job = () => f.sqlite.prepare("SELECT * FROM analysis_jobs WHERE id = ?").get(jobId);
-  const list = () => f.load("app/api/videos/route.ts").GET(new Request(`http://localhost/api/videos?organizationId=${i.organizationId}&projectId=test-project`));
+  const list = (extra = "") => f.load("app/api/videos/route.ts").GET(new Request(`http://localhost/api/videos?organizationId=${i.organizationId}&projectId=test-project${extra}`));
   return { ...f, jobId, post, claim, job, list, seed };
 }
 
@@ -198,4 +198,77 @@ test("exhausted automatic recovery does not count offline time after the last le
   assert.equal(job.completed_at, ended);
   const { taskProgressSnapshot } = f.load("lib/analysis-task-progress.ts");
   assert.equal(taskProgressSnapshot(job).elapsedSeconds, 20);
+});
+
+test("video pages are stable across tied timestamps, only return each video's latest job and retain legacy history", async t => {
+  const f = await routeFixture(t);
+  const job = video_id => f.seed("analysis_jobs", { video_id, source_type: "url", source_ref: "fixture", idempotency_key: crypto.randomUUID(), status: "completed" });
+  const latest = job(f.job().video_id);
+  for (let n = 0; n < 20; n++) job(f.seed("videos", { platform: "douyin", source_type: "url" }));
+  const page = async n => (await f.list("&page=" + n)).json();
+  const a = await page(1), b = await page(2);
+  assert.deepEqual([a.videos.length, a.hasMore, b.videos.length, b.hasMore], [20, true, 1, false]);
+  assert.equal(new Set([...a.videos, ...b.videos].map(v => v.id)).size, 21);
+  for (const body of [a,b]) assert.deepEqual(new Set(body.jobs.map(j => j.video_id)), new Set(body.videos.map(v => v.id)));
+  const jobs = [...a.jobs, ...b.jobs];
+  assert.equal(jobs.length, 21);
+  assert.ok(jobs.some(j => j.id === latest) && !jobs.some(j => j.id === f.jobId));
+  assert.equal((await (await f.list()).json()).jobs.length, 22);
+  assert.equal((await f.list("&page=-1")).status, 400);
+  assert.equal((await f.list("&page=1" + "&activeId=a".repeat(21))).status, 400);
+});
+
+test("progress skips history and projects only retry-safe fields out of a large durable checkpoint", async t => {
+  const f = await routeFixture(t);
+  const key = "b".repeat(64);
+  const checkpoint = JSON.stringify({ transcript: "x".repeat(450000), segment_progress: { window_keys: [key], segments: [{
+    window_key: key, index: 1, start_ms: 0, end_ms: 25000, status: "failed", attempts: 2,
+    error: "private-error", report: "y".repeat(450000),
+  }] } });
+  f.sqlite.prepare("UPDATE analysis_jobs SET checkpoint_stage='segment_progress', checkpoint_json=?, lease_owner='private-worker' WHERE id=?").run(checkpoint, f.jobId);
+  const allQueries = [], rows = [];
+  const prepare = f.db.prepare.bind(f.db);
+  f.db.prepare = sql => {
+    allQueries.push(sql);
+    const stmt = prepare(sql), all = stmt.all;
+    stmt.all = async () => { const data = await all(); rows.push(...data.results); return data; };
+    return stmt;
+  };
+  const query = "&page=1&activeId=" + f.jobId;
+  const progress = await (await f.list(query)).json();
+  assert.equal(progress.progressOnly, true);
+  assert.equal(progress.videos, undefined);
+  assert.equal(rows.length, 1);
+  assert.doesNotMatch(allQueries.join(" "), /video_analyses|media_assets|analysis_model_calls|analysis_job_events/);
+  assert.ok(JSON.stringify(rows).length < 4096);
+  assert.doesNotMatch(JSON.stringify(progress), /private-|checkpoint_json|segment_json|lease_owner|progress_json/);
+  assert.equal(progress.jobs[0].segment_progress.segments[0].windowKey, key);
+  assert.equal(progress.jobs[0].segment_progress.failed, 1);
+  assert.equal(f.job().checkpoint_json, checkpoint);
+  t.diagnostic(`Stored checkpoint ${checkpoint.length} characters, projected segment summary ${rows[0].segment_json.length} characters`);
+  f.sqlite.prepare("UPDATE analysis_jobs SET status='failed',checkpoint_json='broken' WHERE id=?").run(f.jobId);
+  const full = await (await f.list(query)).json();
+  assert.equal(full.page, 1);
+  assert.equal(full.jobs[0].status, "failed");
+  assert.equal(full.jobs[0].segment_progress, null);
+});
+
+test("progress polls enforce shared video scope and stop after revocation", async t => {
+  const f = await routeFixture(t);
+  const other = f.seed("projects", { name: "Other", client_name: "Other" });
+  const video = f.seed("videos", { project_id: other, platform: "douyin", source_type: "url" });
+  const job = f.seed("analysis_jobs", { project_id: other, video_id: video, source_type: "url", source_ref: "fixture", idempotency_key: crypto.randomUUID() });
+  const get = async () => (await f.list("&page=1&activeId=" + job)).json();
+  assert.ok(!(await get()).jobs.some(j => j.id === job));
+  const library = f.seed("video_library_entries", { source_video_id: video });
+  const ref = f.seed("project_video_references", { library_entry_id: library, purpose: "analysis" });
+  assert.equal((await get()).progressOnly, true);
+  const page = await (await f.list("&page=1")).json();
+  assert.equal(page.videos.find(v => v.id === video).is_reference, 1);
+  assert.ok(page.jobs.some(j => j.id === job));
+  f.sqlite.prepare("UPDATE project_video_references SET status='revoked' WHERE id=?").run(ref);
+  const after = await get();
+  assert.ok(!after.progressOnly && !after.jobs.some(j => j.id === job));
+  f.runtime.getProjectAccess = async () => null;
+  assert.equal((await f.list("&page=1&activeId=" + job)).status, 403);
 });

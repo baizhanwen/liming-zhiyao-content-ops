@@ -12,7 +12,7 @@ from test_content_provider_integration import LegacyResponse, inputs
 from test_unified_analysis import Ledger, OfflineSdk, payload_of, response_completion
 
 from liming_analyzer.api_client import ClaimedJob
-from liming_analyzer.content_analysis import MODULES
+from liming_analyzer.content_analysis import MODULES, estimate_content_tokens
 from liming_analyzer.content_module_protocol import create_compact_response_model
 from liming_analyzer.providers import InstructorStructureAnalyzer
 
@@ -25,6 +25,12 @@ class ReviewedSdk(OfflineSdk):
     def create_with_completion(self, **arguments):
         payload = payload_of(arguments)
         model = arguments['response_model']
+        if model.__name__ == 'ContextualCleanupResponse':
+            self.calls.append({'task': 'canonical_review', **arguments})
+            value = {'text': payload['text']}
+            if self.mutate_canonical:
+                value = self.mutate_canonical(value)
+            return model.model_validate(value), response_completion()
         if model.__name__ != 'CanonicalReviewResponse':
             return super().create_with_completion(**arguments)
         task = 'canonical_repair' if any('previous_uncertain' in row for row in payload['segments']) else 'canonical_review'
@@ -46,7 +52,7 @@ def review_inputs():
     return media, replace(transcript, segments=(transcript.segments[0], middle, transcript.segments[1])), visuals
 
 
-def run_reviewed(sdk=None, *, checkpoint=None, retry_ids=None, targets=None, source=None, custom_inputs=None):
+def run_reviewed(sdk=None, *, checkpoint=None, retry_ids=None, targets=None, source=None, custom_inputs=None, legacy=False):
     sdk = sdk or ReviewedSdk()
     ledger, checkpoints = Ledger(), []
     analyzer = InstructorStructureAnalyzer(api_key='', base_url='https://synthetic.invalid', model='synthetic',
@@ -58,11 +64,15 @@ def run_reviewed(sdk=None, *, checkpoint=None, retry_ids=None, targets=None, sou
     if targets: cp['retry_module_keys'] = targets
     job = ClaimedJob('reviewed-synthetic', 'org', 'project', 'video', 'upload', 'analyzing', 84, 1,
                      source or {}, analysis_profile='max', checkpoint=cp or None)
+    if legacy:
+        # Seed an old in-flight review. Resumes below use real source/method detection.
+        with patch('liming_analyzer.reviewed_analysis._historical_review', return_value=True):
+            return analyzer.analyze(job, *(custom_inputs or review_inputs())), sdk, ledger, checkpoints
     return analyzer.analyze(job, *(custom_inputs or review_inputs())), sdk, ledger, checkpoints
 
 
 def test_one_uncertain_sentence_retains_full_script_and_all_independent_modules():
-    result, sdk, _ledger, checkpoints = run_reviewed(ReviewedSdk(pending={2}))
+    result, sdk, _ledger, checkpoints = run_reviewed(ReviewedSdk(pending={2}), legacy=True)
     doc = result.report['unified_report']
     assert result.schema_version == 'analysis.v12'
     assert doc['canonical']['status'] == 'needs_review'
@@ -94,8 +104,125 @@ def test_missing_first_frame_observation_preserves_sections_and_reports_coverage
     }
 
 
+def test_missing_topic_citation_keeps_supported_findings_and_never_invents_a_label():
+    from test_content_module_protocol import compact_synthetic_response
+
+    def missing_citation(module, wire, budget):
+        raw = compact_synthetic_response(module, wire, budget)
+        if module == MODULES[0]:
+            index = next(row["i"] for row in wire["d"] if row["n"] == "选题粒度")
+            raw["c"][index]["e"] = []
+        return raw
+
+    with patch("test_unified_analysis.compact_synthetic_response", side_effect=missing_citation):
+        result, sdk, _, checkpoints = run_reviewed()
+    section = result.report["unified_report"]["sections"][0]
+    assert section["status"] == "completed" and section["findings"]
+    assert all(row["evidence_ids"] for row in section["findings"])
+    assert sdk.attempts["content_classification:" + MODULES[0]] == 1
+    rows = checkpoints[-1]["modules"][MODULES[0]]["response"]["classifications"]
+    row = next(row for row in rows if row["dimension_id"] == "topic.granularity")
+    assert row["state"] == "unknown" and row["reason"] == "classification_evidence_missing"
+    assert row["tags"] is row["primary_tag"] is None and row["evidence_ids"] == []
+    assert any(row["state"] == "known" and row["evidence_ids"] for row in rows)
+
+
+@pytest.mark.parametrize("review_enabled", [True, False])
+def test_retry_of_missing_text_module_preserves_findings_with_incomplete_opening_coverage(review_enabled):
+    media, transcript, visuals = review_inputs()
+    visuals = replace(visuals, observations=tuple(
+        row for row in visuals.observations if row.start_ms != visuals.keyframes[0].timestamp_ms
+    ))
+    source = {'transcript_review_enabled': review_enabled}
+    target = 'text_topic_structure_audience'
+    sdk = ReviewedSdk()
+    sdk.failures = {f'content_classification:{target}': ['timeout']}
+    first, _, _, checkpoints = run_reviewed(sdk, source=source, custom_inputs=(media, transcript, visuals))
+    first_sections = {row['key']: row for row in first.report['unified_report']['sections']}
+    assert first_sections[target]['status'] == 'failed'
+    assert first_sections['visual']['status'] == 'completed' and first_sections['visual']['findings']
+    assert 'visual' not in checkpoints[-1]['modules']
+    assert checkpoints[-1]['partial_modules']['visual']['status'] == 'partial'
+
+    failed_sdk = ReviewedSdk()
+    failed_sdk.failures = {f'content_classification:{target}': ['timeout']}
+    failed, _, _, failed_checkpoints = run_reviewed(
+        failed_sdk, checkpoint=checkpoints[-1], targets=[target], source=source, custom_inputs=(media, transcript, visuals),
+    )
+    assert [row['task'] for row in failed_sdk.calls] == [f'content_classification:{target}']
+    for row in failed.report['unified_report']['sections'][1:]:
+        assert row['findings'] and row['findings'] == first_sections[row['key']]['findings']
+    # A timeout with no new result can leave the previous checkpoint untouched.
+    persisted = (failed_checkpoints or checkpoints)[-1]
+    assert persisted['partial_modules']['visual'] == checkpoints[-1]['partial_modules']['visual']
+
+    second, sdk, _, checkpoints = run_reviewed(
+        checkpoint=persisted, targets=[target], source=source, custom_inputs=(media, transcript, visuals),
+    )
+
+    sections = {row['key']: row for row in second.report['unified_report']['sections']}
+    assert [row['task'] for row in sdk.calls] == [f'content_classification:{target}', 'content_classification:synthesis']
+    assert sections[target]['status'] == 'completed' and sections[target]['findings']
+    assert sections['visual']['findings'] == first_sections['visual']['findings']
+    assert sections['visual']['diagnostics']['reused']
+    assert second.report['unified_report']['validation'] == {
+        'passed': False, 'issues': ['visual:required_opening_evidence_incomplete'],
+    }
+    assert 'visual' not in checkpoints[-1]['modules']
+
+
+def test_budget_rejected_text_retry_leaves_opening_limited_visual_and_synthesis_intact():
+    media, transcript, visuals = review_inputs()
+    visuals = replace(visuals, observations=tuple(
+        row for row in visuals.observations if row.start_ms != visuals.keyframes[0].timestamp_ms
+    ))
+    target = 'text_topic_structure_audience'
+
+    def estimate(payload):
+        return 100_000 if payload.get('m') in MODULES[:2] else estimate_content_tokens(payload)
+
+    with patch('liming_analyzer.content_analysis.estimate_content_tokens', side_effect=estimate):
+        first, _, _, checkpoints = run_reviewed(ReviewedSdk(pending={2}), custom_inputs=(media, transcript, visuals), legacy=True)
+        second, sdk, _, _ = run_reviewed(
+            checkpoint=checkpoints[-1], targets=[target], custom_inputs=(media, transcript, visuals),
+        )
+
+    prior = {row['key']: row for row in first.report['unified_report']['sections']}
+    current = {row['key']: row for row in second.report['unified_report']['sections']}
+    assert current[target]['reason'] == 'input_budget_exceeded'
+    assert not sdk.calls
+    for key in ('visual', 'synthesis'):
+        assert prior[key]['findings']
+        assert current[key]['findings'] == prior[key]['findings']
+        assert current[key]['diagnostics']['reused']
+
+
+@pytest.mark.parametrize('retry_action', [None, 'timeout'])
+def test_incomplete_or_failed_visual_retry_keeps_existing_visual_findings(retry_action):
+    media, transcript, visuals = review_inputs()
+    visuals = replace(visuals, observations=tuple(
+        row for row in visuals.observations if row.start_ms != visuals.keyframes[0].timestamp_ms
+    ))
+    source = {'transcript_review_enabled': False}
+    _, _, _, checkpoints = run_reviewed(source=source, custom_inputs=(media, transcript, visuals))
+    first = checkpoints[-1]
+    first['partial_modules']['visual']['findings'][0]['text'] = '首份报告记录的有效画面观察。'
+    sdk = ReviewedSdk()
+    sdk.failures = {'content_classification:visual': [retry_action]}
+
+    result, sdk, _, checkpoints = run_reviewed(
+        sdk, checkpoint=first, targets=['visual'], source=source, custom_inputs=(media, transcript, visuals),
+    )
+
+    assert [row['task'] for row in sdk.calls] == ['content_classification:visual']
+    visual = next(row for row in result.report['unified_report']['sections'] if row['key'] == 'visual')
+    assert visual['status'] == 'completed' and visual['diagnostics']['reused']
+    assert visual['findings'][0]['text'] == first['partial_modules']['visual']['findings'][0]['text']
+    assert checkpoints[-1]['partial_modules']['visual'] == first['partial_modules']['visual']
+
+
 def test_length_retry_increases_tokens_and_shares_two_call_review_repair_budget():
-    result, sdk, _ledger, _cp = run_reviewed(ReviewedSdk(pending={2}, length=True))
+    result, sdk, _ledger, _cp = run_reviewed(ReviewedSdk(pending={2}, length=True), legacy=True)
     calls = [row for row in sdk.calls if row['task'].startswith('canonical_')]
     assert [row.get('max_completion_tokens', row.get('max_tokens')) for row in calls] == [4500, 6000]
     assert len(calls) == 2
@@ -141,7 +268,7 @@ def test_visual_length_then_tool_validation_preserves_failure_within_two_call_ca
 
 
 def test_cached_pending_is_retained_and_module_retry_does_not_pay_for_canonical():
-    first, _sdk, _ledger, cp = run_reviewed(ReviewedSdk(pending={2}))
+    first, _sdk, _ledger, cp = run_reviewed(ReviewedSdk(pending={2}), legacy=True)
     second, sdk, ledger, _cp = run_reviewed(checkpoint=cp[-1], targets=['visual'])
     assert sdk.calls == [] and ledger.events == []
     assert second.report['unified_report']['canonical']['status'] == 'needs_review'
@@ -165,7 +292,7 @@ def test_actual_sdk_constructor_enables_v12_while_legacy_injection_is_opt_in():
 
 
 def test_targeted_sentence_repair_uses_one_review_request_and_reuses_visual_success():
-    _first, _sdk, _ledger, checkpoints = run_reviewed(ReviewedSdk(pending={2}))
+    _first, _sdk, _ledger, checkpoints = run_reviewed(ReviewedSdk(pending={2}), legacy=True)
     result, sdk, _ledger, _cp = run_reviewed(ReviewedSdk(repair=True), checkpoint=checkpoints[-1],
         retry_ids=['transcript:0002'], targets=['canonical'])
     reviews = [row for row in sdk.calls if row['task'].startswith('canonical_')]
@@ -194,7 +321,7 @@ def test_targeted_historical_v11_module_retry_keeps_its_verified_script_and_modu
 
 
 def test_editor_and_content_requests_use_separate_source_evidence_roles():
-    _result, sdk, _ledger, _cp = run_reviewed(ReviewedSdk(pending={2}))
+    _result, sdk, _ledger, _cp = run_reviewed(ReviewedSdk(pending={2}), legacy=True)
     editor = [row['messages'][0]['content'] for row in sdk.calls if row['task'].startswith('canonical_')]
     content = [row['messages'][0]['content'] for row in sdk.calls if row['task'].startswith('content_classification:')]
     assert editor and content

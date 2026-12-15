@@ -122,8 +122,9 @@ for (const executionMode of ["controlled_parallel", "serial"]) for (const visual
     const requests = [];
     const bindings = {
       organizationId: "synthetic-org", projectId: "synthetic-project", videoId: "video", profile: "max", visualAnalysisMode, visualSamplingLevel, executionMode,
-      draft: [{ startMs: 0, endMs: 1000, text: "合成原文" }], detail: { transcript: { language: "zh-CN" } },
-      setSelectedId() {}, setNotice() {}, setEditing() {}, runAction: async (_name, work) => work(),
+      cleanupEnabled: true, draft: [{ startMs: 0, endMs: 1000, text: "合成原文" }], detail: { video: {}, transcript: { language: "zh-CN" } },
+      canEdit: true, action: "", activeUrl: { current: "/detail" }, requestUrl: "/detail",
+      setSelectedId() {}, setNotice() {}, setEditing() {}, setAction() {}, load: async () => true, runAction: async (_name, work) => work(),
       scopedFetch: async (url, init) => { requests.push({ url, body: JSON.parse(init.body) }); return Response.json({}); },
       readApiError: async () => "error",
     };
@@ -133,6 +134,7 @@ for (const executionMode of ["controlled_parallel", "serial"]) for (const visual
     assert.ok(requests.every(request => request.body.visualAnalysisMode === visualAnalysisMode));
     assert.ok(requests.every(request => request.body.visualSamplingLevel === visualSamplingLevel));
     assert.ok(requests.every(request => request.body.executionMode === executionMode));
+    assert.equal(requests[0].body.transcriptReviewEnabled, true);
     assert.equal(requests[1].body.reanalyze, true);
   });
 }

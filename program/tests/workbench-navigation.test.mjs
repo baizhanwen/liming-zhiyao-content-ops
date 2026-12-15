@@ -141,17 +141,21 @@ test("native Back supersedes a pending timeout", () => {
   assert.deepEqual(f.documentRequests, []);
 });
 
-test("plain HTTP without Web Crypto takes the document route immediately", () => {
+test("plain HTTP uses the router and falls back only on a failed transition", async () => {
   const f = fixture({ url: "http://workbench.test/analysis", secure: false });
   f.navigateWorkbench("/studio?projectId=space");
+  assert.deepEqual(f.documentRequests, []);
+  assert.equal(f.routerRequests[0].path, "/studio?projectId=space");
+  f.routerRequests[0].reject(new Error("Offline"));
+  await Promise.resolve();
   assert.deepEqual(f.documentRequests, [{ mode: "push", destination: "http://workbench.test/studio?projectId=space" }]);
-  assert.deepEqual(f.routerRequests, []);
 });
 
 test("a canceled document request clears its pending state without issuing a retry", () => {
   const f = fixture({ url: "http://workbench.test/analysis", secure: false }), events = [];
   f.navigateWorkbench("/studio", { onNavigationEnd: () => events.push("end") });
   assert.deepEqual(events, []);
+  f.expireTimers(); // Router timeout starts the document request.
   f.expireTimers();
   assert.deepEqual(events, ["end"]);
   f.fire("pagehide");
@@ -203,4 +207,15 @@ test("standard anchor gestures, destinations and event handlers keep their nativ
   assert.deepEqual(f.routerRequests, []);
   assert.equal(click({ target: "_self" }), true);
   assert.equal(f.routerRequests[0].path, fHref);
+});
+
+test("a slow sidebar module gets time to finish and cancels its fallback on commit", async () => {
+  const f = fixture();
+  f.navigateWorkbench("/space", { moduleNavigation: true });
+  assert.equal([...f.timers.values()][0].delay, 6000);
+  f.commit("/space");
+  f.routerRequests[0].resolve();
+  await Promise.resolve();
+  f.expireTimers();
+  assert.deepEqual(f.documentRequests, []);
 });

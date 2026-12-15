@@ -3,6 +3,7 @@ import { apiError, errorResponse } from "../../../../../../lib/api-response";
 import { privateR2Response } from "../../../../../../lib/r2-response";
 import { normalizeWorkerId, requireAnalyzerService } from "../../../../../../lib/service-auth";
 import { LEASED_ANALYSIS_STATUSES_SQL } from "../../../../../../lib/analysis-jobs";
+import { manualArchiveJobSql } from "../../../../../../lib/analysis-media";
 
 export const dynamic = "force-dynamic";
 
@@ -18,8 +19,8 @@ export async function GET(request: Request, context: { params: Promise<{ jobId: 
     const row = await getD1().prepare(`
       SELECT m.r2_key FROM analysis_jobs j
       INNER JOIN videos v ON v.id = j.video_id AND v.organization_id = j.organization_id AND v.project_id = j.project_id
-      INNER JOIN media_assets m ON ${assetId ? "m.id=?" : "m.id=v.media_asset_id"} AND m.organization_id = j.organization_id AND m.project_id = j.project_id AND m.video_id=v.id AND m.status = 'active'
-      WHERE j.id = ? AND ${assetId ? "(m.analysis_job_id=j.id OR (j.source_type='upload' AND m.id=j.source_ref AND m.id=v.media_asset_id))" : "j.source_type = 'upload' AND (j.idempotency_key NOT LIKE 'transcript:%' OR m.id=j.source_ref)"}
+      INNER JOIN media_assets m ON m.id=${assetId ? "?" : `CASE WHEN ${manualArchiveJobSql("j")} THEN j.source_ref ELSE v.media_asset_id END`} AND m.organization_id = j.organization_id AND m.project_id = j.project_id AND m.video_id=v.id AND m.status = 'active'
+      WHERE j.id = ? AND ${assetId ? `(m.analysis_job_id=j.id OR (j.source_type='upload' AND m.id=j.source_ref AND (m.id=v.media_asset_id OR ${manualArchiveJobSql("j")})))` : "j.source_type = 'upload' AND (j.idempotency_key NOT LIKE 'transcript:%' OR m.id=j.source_ref)"}
         AND m.kind IN ('source_video','source_audio') AND v.deleted_at IS NULL AND j.status IN (${LEASED_ANALYSIS_STATUSES_SQL}) AND j.lease_owner = ? AND j.lease_expires_at > ?
         ${attempt !== null ? "AND j.attempt_count=?" : ""}
     `).bind(...(assetId ? [assetId] : []), jobId, workerId, now, ...(attempt !== null ? [attempt] : [])).first<{ r2_key: string }>();

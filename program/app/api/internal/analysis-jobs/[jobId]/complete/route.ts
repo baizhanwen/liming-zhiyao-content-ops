@@ -11,6 +11,7 @@ import { extractVideoKnowledgeAtoms } from "../../../../../../lib/video-knowledg
 import { enqueueBenchmarkVideoAnalysisMemoryEventsWithDb } from "../../../../../../lib/benchmark-memory-events";
 import type { ProjectAssistantDatabase } from "../../../../../../lib/project-memory-events";
 import { assessAnalysisQuality, analysisCompletionMessage } from "../../../../../../lib/analysis-quality";
+import { readUnifiedReport } from "../../../../../../lib/unified-report";
 
 export const dynamic = "force-dynamic";
 
@@ -74,7 +75,7 @@ export async function POST(request: Request, context: { params: Promise<{ jobId:
       return Response.json({ job: { id: jobId, status: "completed", progress: 100, version: finalVersion, message: stage }, idempotent: false });
     }
 
-    const report = JSON.parse(payload.analysis.reportJson) as unknown;
+    let report = JSON.parse(payload.analysis.reportJson) as unknown;
     const analysisMeta = isPlainRecord(report) && isPlainRecord(report.analysis_meta) ? report.analysis_meta : null;
     const recordedVisualMode = analysisMeta?.visual_analysis_mode;
     if ((recordedVisualMode !== undefined && !isVisualAnalysisMode(recordedVisualMode))
@@ -101,11 +102,37 @@ export async function POST(request: Request, context: { params: Promise<{ jobId:
     if (job.transcript_review_enabled === 0 && job.input_transcript_id && analysisMeta?.transcript_source_kind !== "manual") {
       return apiError("TRANSCRIPT_REVIEW_MODE_MISMATCH", "本次任务应使用已保存的人工校正版，未接收其他来源的稿件。", 409);
     }
-    const qualityAudit = analysisMeta && isPlainRecord(analysisMeta.quality_audit) ? analysisMeta.quality_audit : null;
+    const resumedCheckpoint = readEvidenceCheckpoint(job.checkpoint_json);
+    const retryKeys = parseAnalysisModuleRetryKeys(resumedCheckpoint?.retry_module_keys);
+    let retainedAnalysisId: string | null = null;
+    let lostModuleKeys: string[] = [];
+    if ((retryKeys || resumedCheckpoint?.report_revalidation_only === true)
+      && ["analysis.v11", "analysis.v12"].includes(payload.analysis.schemaVersion)) {
+      const previous = await db.prepare(`SELECT id, report_json FROM video_analyses
+        WHERE analysis_job_id=? AND organization_id=? AND project_id=? AND video_id=? AND schema_version=?
+        ORDER BY created_at DESC,rowid DESC LIMIT 1`)
+        .bind(jobId, job.organization_id, job.project_id, job.video_id, payload.analysis.schemaVersion).first<{ id: string; report_json: string }>();
+      let previousReport: unknown = null;
+      try { previousReport = previous ? JSON.parse(previous.report_json) : null; } catch { /* A malformed report cannot be retained. */ }
+      const saved = readUnifiedReport(previousReport);
+      if (previous && saved) {
+        const candidate = readUnifiedReport(report);
+        const sectionsWithFindings = new Set(candidate?.sections.filter(section => section.findings.length).map(section => section.key));
+        lostModuleKeys = saved.sections.filter(section => section.findings.length && !sectionsWithFindings.has(section.key)).map(section => section.key);
+        if (lostModuleKeys.length) {
+          // Section evidence is tied to the report. Keep the whole valid version
+          // when a retry would leave a previously usable section empty.
+          retainedAnalysisId = previous.id;
+          report = previousReport;
+        }
+      }
+    }
+    const savedMeta = isPlainRecord(report) && isPlainRecord(report.analysis_meta) ? report.analysis_meta : null;
+    const qualityAudit = savedMeta && isPlainRecord(savedMeta.quality_audit) ? savedMeta.quality_audit : null;
     const quality = assessAnalysisQuality(payload.analysis.schemaVersion, report);
     const finalStatus: "completed" | "partial" = quality.accepted ? "completed" : "partial";
     const qualityIssues = quality.issues;
-    const completionMessage = analysisCompletionMessage(payload.analysis.schemaVersion, report, quality);
+    const completionMessage = retainedAnalysisId ? "这次补全未能保留已有分析，已继续显示补全前的报告。" : analysisCompletionMessage(payload.analysis.schemaVersion, report, quality);
     const partialMessage = finalStatus === "partial" ? completionMessage : null;
     let partialCheckpointStage: "transcript_ready" | "evidence_ready" | "segment_progress" | null = null;
     let partialCheckpointJson: string | null = null;
@@ -151,19 +178,38 @@ export async function POST(request: Request, context: { params: Promise<{ jobId:
     const analysisId = crypto.randomUUID();
     const statements = [
       db.prepare("UPDATE analysis_jobs SET status = ?, progress = 100, current_stage = ?, error_code = ?, error_message = ?, completed_at = ?, last_progress_at = ?, lease_owner = NULL, lease_expires_at = NULL, result_key = ?, checkpoint_stage = ?, checkpoint_json = ?, checkpoint_updated_at = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ? AND status = 'analyzing' AND lease_owner = ? AND version = ? AND lease_expires_at > ?")
-        .bind(finalStatus, finalStage, finalStatus === "partial" ? "ANALYSIS_PARTIAL" : null, partialMessage, nowIso, nowIso, payload.resultKey, partialCheckpointStage, partialCheckpointJson, partialCheckpointJson ? nowIso : null, actor, nowIso, jobId, payload.workerId, payload.version, nowIso),
+            .bind(finalStatus, retainedAnalysisId ? "已保留补全前的报告" : finalStage, retainedAnalysisId ? "ANALYSIS_RETRY_REPORT_RETAINED" : finalStatus === "partial" ? "ANALYSIS_PARTIAL" : null, retainedAnalysisId ? completionMessage : partialMessage, nowIso, nowIso, payload.resultKey, partialCheckpointStage, partialCheckpointJson, partialCheckpointJson ? nowIso : null, actor, nowIso, jobId, payload.workerId, payload.version, nowIso),
     ];
-    const resumedCheckpoint = readEvidenceCheckpoint(job.checkpoint_json);
-    const reuseIdenticalRawTranscript = !job.input_transcript_id && Boolean(resumedCheckpoint && parseAnalysisModuleRetryKeys(resumedCheckpoint.retry_module_keys));
+    if (retainedAnalysisId) {
+      statements.push(db.prepare(`INSERT INTO analysis_job_events (id, organization_id, project_id, job_id, video_id, event_type, from_status, to_status, progress, worker_id, details_json, created_at)
+        SELECT ?, organization_id, project_id, id, video_id, ?, ?, ?, 100, ?, ?, ? FROM analysis_jobs WHERE id=? AND result_key=? AND version=? AND changes()=1`)
+        .bind(crypto.randomUUID(), finalStatus, job.status, finalStatus, payload.workerId,
+          JSON.stringify({ retainedAnalysisId, lostModuleKeys, message: completionMessage }), nowIso, jobId, payload.resultKey, finalVersion));
+      const results = await db.batch(statements);
+      if (!results[0].meta.changes) return apiError("JOB_STATE_CHANGED", "任务状态已变化，结果未写入。", 409);
+      return Response.json({ job: { id: jobId, status: finalStatus, progress: 100, version: finalVersion, message: completionMessage }, idempotent: false });
+    }
+    // Concurrent deliveries can share the result key and final version. Only the
+    // batch that advanced the lease may insert a report. Its unique ID then
+    // guards every dependent write, even when a transcript is intentionally reused.
+    statements.push(
+      db.prepare(`
+        INSERT INTO video_analyses (id, organization_id, project_id, video_id, analysis_job_id, schema_version, report_json, confidence, model_provider, model_name, prompt_version, created_by, created_at, updated_at)
+        SELECT ?, j.organization_id, j.project_id, j.video_id, j.id, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        FROM analysis_jobs j INNER JOIN videos v ON v.id = j.video_id AND v.organization_id = j.organization_id AND v.project_id = j.project_id
+        WHERE j.id = ? AND j.status IN ('completed', 'partial') AND j.result_key = ? AND j.version = ? AND changes() = 1
+      `).bind(analysisId, payload.analysis.schemaVersion, payload.analysis.reportJson, payload.analysis.confidence, payload.analysis.modelProvider, payload.analysis.modelName, payload.analysis.promptVersion, actor, nowIso, nowIso, jobId, payload.resultKey, finalVersion)
+    );
+    const reuseIdenticalRawTranscript = !job.input_transcript_id && Boolean(retryKeys);
     if (payload.transcript) {
       statements.push(db.prepare(`
         INSERT INTO video_transcripts (id, organization_id, project_id, video_id, version, language, source, full_text, segments_json, confidence, created_by, created_at, updated_at)
         SELECT ?, j.organization_id, j.project_id, j.video_id, (SELECT COALESCE(MAX(t.version), 0) + 1 FROM video_transcripts t WHERE t.video_id = j.video_id), ?, CASE WHEN j.input_transcript_id IS NULL THEN 'asr' ELSE 'manual' END, ?, ?, ?, ?, ?, ?
         FROM analysis_jobs j INNER JOIN videos v ON v.id = j.video_id AND v.organization_id = j.organization_id AND v.project_id = j.project_id
-        WHERE j.id = ? AND j.status IN ('completed', 'partial') AND j.result_key = ? AND j.version = ?
+        WHERE j.id = ? AND j.status IN ('completed', 'partial') AND j.result_key = ? AND j.version = ? AND EXISTS (SELECT 1 FROM video_analyses WHERE id = ?)
           AND (? = 0 OR NOT EXISTS (SELECT 1 FROM video_transcripts t WHERE t.organization_id=j.organization_id AND t.project_id=j.project_id
             AND t.video_id=j.video_id AND t.source='asr' AND t.language=? AND t.full_text=? AND t.segments_json=? AND t.confidence IS ?))
-      `).bind(crypto.randomUUID(), payload.transcript.language, payload.transcript.fullText, payload.transcript.segmentsJson, payload.transcript.confidence, actor, nowIso, nowIso, jobId, payload.resultKey, finalVersion,
+      `).bind(crypto.randomUUID(), payload.transcript.language, payload.transcript.fullText, payload.transcript.segmentsJson, payload.transcript.confidence, actor, nowIso, nowIso, jobId, payload.resultKey, finalVersion, analysisId,
         reuseIdenticalRawTranscript ? 1 : 0, payload.transcript.language, payload.transcript.fullText, payload.transcript.segmentsJson, payload.transcript.confidence));
     }
     if (payload.sourceMetadata) {
@@ -178,28 +224,22 @@ export async function POST(request: Request, context: { params: Promise<{ jobId:
           updated_by = ?, updated_at = ?
         WHERE id = ? AND organization_id = ? AND project_id = ?
           AND (? IS NULL OR platform_work_id IS NULL OR platform_work_id = ?)
-          AND EXISTS (SELECT 1 FROM analysis_jobs j WHERE j.id = ? AND j.video_id = videos.id AND j.status IN ('completed', 'partial') AND j.result_key = ? AND j.version = ?)
-      `).bind(source.platformWorkId, source.title, source.authorName, source.publishedAt, source.durationSec, actor, nowIso, job.video_id, job.organization_id, job.project_id, source.platformWorkId, source.platformWorkId, jobId, payload.resultKey, finalVersion));
+          AND EXISTS (SELECT 1 FROM analysis_jobs j WHERE j.id = ? AND j.video_id = videos.id AND j.status IN ('completed', 'partial') AND j.result_key = ? AND j.version = ? AND EXISTS (SELECT 1 FROM video_analyses WHERE id = ?))
+      `).bind(source.platformWorkId, source.title, source.authorName, source.publishedAt, source.durationSec, actor, nowIso, job.video_id, job.organization_id, job.project_id, source.platformWorkId, source.platformWorkId, jobId, payload.resultKey, finalVersion, analysisId));
       if (Object.values(source.metrics).some((value) => value !== null)) {
         statements.push(db.prepare(`
           INSERT INTO video_metric_snapshots (id, organization_id, project_id, video_id, source, plays, likes, comments, favorites, shares, followers_gained, collected_at, created_by, created_at)
           SELECT ?, j.organization_id, j.project_id, j.video_id, 'public', ?, ?, ?, ?, ?, NULL, ?, ?, ?
           FROM analysis_jobs j JOIN videos v ON v.id=j.video_id AND (? IS NULL OR v.platform_work_id IS NULL OR v.platform_work_id=?)
-          WHERE j.id = ? AND j.status IN ('completed', 'partial') AND j.result_key = ? AND j.version = ?
-        `).bind(crypto.randomUUID(), source.metrics.plays, source.metrics.likes, source.metrics.comments, source.metrics.favorites, source.metrics.shares, nowIso, actor, nowIso, source.platformWorkId, source.platformWorkId, jobId, payload.resultKey, finalVersion));
+          WHERE j.id = ? AND j.status IN ('completed', 'partial') AND j.result_key = ? AND j.version = ? AND EXISTS (SELECT 1 FROM video_analyses WHERE id = ?)
+        `).bind(crypto.randomUUID(), source.metrics.plays, source.metrics.likes, source.metrics.comments, source.metrics.favorites, source.metrics.shares, nowIso, actor, nowIso, source.platformWorkId, source.platformWorkId, jobId, payload.resultKey, finalVersion, analysisId));
       }
     }
     statements.push(
-      db.prepare(`
-        INSERT INTO video_analyses (id, organization_id, project_id, video_id, analysis_job_id, schema_version, report_json, confidence, model_provider, model_name, prompt_version, created_by, created_at, updated_at)
-        SELECT ?, j.organization_id, j.project_id, j.video_id, j.id, ?, ?, ?, ?, ?, ?, ?, ?, ?
-        FROM analysis_jobs j INNER JOIN videos v ON v.id = j.video_id AND v.organization_id = j.organization_id AND v.project_id = j.project_id
-        WHERE j.id = ? AND j.status IN ('completed', 'partial') AND j.result_key = ? AND j.version = ?
-      `).bind(analysisId, payload.analysis.schemaVersion, payload.analysis.reportJson, payload.analysis.confidence, payload.analysis.modelProvider, payload.analysis.modelName, payload.analysis.promptVersion, actor, nowIso, nowIso, jobId, payload.resultKey, finalVersion),
-      db.prepare("UPDATE videos SET status = 'ready', error_message = ?, updated_by = ?, updated_at = ? WHERE id = ? AND organization_id = ? AND project_id = ? AND EXISTS (SELECT 1 FROM analysis_jobs j WHERE j.id = ? AND j.video_id = videos.id AND j.status IN ('completed', 'partial') AND j.result_key = ? AND j.version = ?)")
-        .bind(partialMessage, actor, nowIso, job.video_id, job.organization_id, job.project_id, jobId, payload.resultKey, finalVersion),
-      db.prepare("INSERT INTO analysis_job_events (id, organization_id, project_id, job_id, video_id, event_type, from_status, to_status, progress, worker_id, details_json, created_at) SELECT ?, organization_id, project_id, id, video_id, ?, ?, ?, 100, ?, ?, ? FROM analysis_jobs WHERE id = ? AND result_key = ? AND version = ?")
-        .bind(crypto.randomUUID(), finalStatus, job.status, finalStatus, payload.workerId, JSON.stringify({ schemaVersion: payload.analysis.schemaVersion, hasTranscript: Boolean(payload.transcript), hasSourceMetadata: Boolean(payload.sourceMetadata), qualityAuditStatus: qualityAudit?.status ?? null, qualityIssues, reviewSegmentCount: quality.reviewSegmentCount ?? 0, manuscriptStatus: quality.manuscriptStatus ?? null, message: completionMessage }), nowIso, jobId, payload.resultKey, finalVersion),
+      db.prepare("UPDATE videos SET status = 'ready', error_message = ?, updated_by = ?, updated_at = ? WHERE id = ? AND organization_id = ? AND project_id = ? AND EXISTS (SELECT 1 FROM analysis_jobs j WHERE j.id = ? AND j.video_id = videos.id AND j.status IN ('completed', 'partial') AND j.result_key = ? AND j.version = ? AND EXISTS (SELECT 1 FROM video_analyses WHERE id = ?))")
+        .bind(partialMessage, actor, nowIso, job.video_id, job.organization_id, job.project_id, jobId, payload.resultKey, finalVersion, analysisId),
+      db.prepare("INSERT INTO analysis_job_events (id, organization_id, project_id, job_id, video_id, event_type, from_status, to_status, progress, worker_id, details_json, created_at) SELECT ?, organization_id, project_id, id, video_id, ?, ?, ?, 100, ?, ?, ? FROM analysis_jobs WHERE id = ? AND result_key = ? AND version = ? AND EXISTS (SELECT 1 FROM video_analyses WHERE id = ?)")
+        .bind(crypto.randomUUID(), finalStatus, job.status, finalStatus, payload.workerId, JSON.stringify({ schemaVersion: payload.analysis.schemaVersion, hasTranscript: Boolean(payload.transcript), hasSourceMetadata: Boolean(payload.sourceMetadata), qualityAuditStatus: qualityAudit?.status ?? null, qualityIssues, reviewSegmentCount: quality.reviewSegmentCount ?? 0, manuscriptStatus: quality.manuscriptStatus ?? null, message: completionMessage }), nowIso, jobId, payload.resultKey, finalVersion, analysisId),
     );
     const results = await db.batch(statements);
     if (!results[0].meta.changes) return apiError("JOB_STATE_CHANGED", "任务状态已变化，结果未写入。", 409);
