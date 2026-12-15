@@ -90,13 +90,19 @@ def main() -> int:
         settings = AnalyzerSettings.from_environment()
         from .platform_runtime import InstanceLock, installation_root, watch_supervisor
         from .process_runtime import IsolatedProcessor
+        from .subtitle_inspection_worker import process_subtitle_inspection_once
         watch_supervisor()
         with InstanceLock(installation_root()):
             client = build_client(settings)
             with IsolatedProcessor(settings, client) as processor:
                 if args.once:
                     return 0 if process_once(client, processor) else 2
-                run_forever(client, processor, idle_seconds=max(0.5, args.idle_seconds))
+                run_forever(
+                    client, processor, idle_seconds=max(0.5, args.idle_seconds),
+                    process_inspection=lambda: process_subtitle_inspection_once(
+                        client, release_processor=processor.close
+                    ),
+                )
         return 0
     except InstanceAlreadyRunning:
         print("This installation already has an active analyzer; no second worker was started.")

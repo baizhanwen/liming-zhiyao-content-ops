@@ -153,9 +153,18 @@ def _process_claimed(client: AnalyzerApiClient, processor: Processor, job: Claim
     return True
 
 
-def run_forever(client: AnalyzerApiClient, processor: Processor, idle_seconds: float = 5.0, stop: Callable[[], bool] | None = None) -> None:
+def run_forever(client: AnalyzerApiClient, processor: Processor, idle_seconds: float = 5.0,
+                stop: Callable[[], bool] | None = None, *,
+                process_inspection: Callable[[], bool] | None = None) -> None:
     should_stop = stop or (lambda: False)
     while not should_stop():
+        inspected = False
+        if process_inspection is not None:
+            try:
+                inspected = process_inspection()
+            except (AnalyzerApiError, OSError) as error:
+                # The optional inspection queue must not interrupt video analysis.
+                logger.warning("Subtitle inspection queue unavailable (%s).", type(error).__name__)
         try:
             processed = process_once(client, processor)
         except AnalyzerApiError as error:
@@ -175,5 +184,5 @@ def run_forever(client: AnalyzerApiClient, processor: Processor, idle_seconds: f
             # the long-running worker.
             logger.warning("Analyzer API connection was interrupted (%s). Retrying.", error)
             processed = False
-        if not processed:
+        if not processed and not inspected:
             time.sleep(idle_seconds)

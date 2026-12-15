@@ -4,10 +4,11 @@ type Asset = { id: string; analysis_job_id: string | null; kind: string; filenam
 type AnalysisVersion = { created_at: string; analysis_job_id: string | null };
 type StoredTranscript = { source: string; created_at: string; segments: unknown };
 
-export function manuscriptAssetForVersion<T extends Omit<Asset, "url">>(assets: T[], analysis: AnalysisVersion | null, pinned: boolean) {
+export function manuscriptAssetForVersion<T extends Omit<Asset, "url">>(assets: T[], analysis: AnalysisVersion | null, pinned: boolean, preferReportScript = false) {
   return assets.filter(row => {
     if (row.kind !== "subtitle" || row.filename !== "manuscript.json") return false;
     const bound = Boolean(row.analysis_job_id && row.analysis_job_id === analysis?.analysis_job_id);
+    if (bound && preferReportScript) return false;
     if (pinned) return bound && row.created_at <= analysis!.created_at;
     return !analysis || bound || row.created_at > analysis.created_at;
   }).at(-1);

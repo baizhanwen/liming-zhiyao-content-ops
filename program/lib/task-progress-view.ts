@@ -131,7 +131,7 @@ export function taskProgressView(task: TaskProgressTask, connection: TaskRefresh
     : task.status === "completed" ? "处理已完成" : active ? `当前阶段：${stage}` : "正在读取任务状态";
   const detail = String(live.detail || (queued ? "等待后台接手，不会重复提交任务。" : "等待下一条已保存的阶段记录。")).replace(/工作线程/g, "后台");
   const fresh = !connection.error && readAge != null && readAge < 12 && snapshotAge != null && snapshotAge < 12;
-  const stale = snapshotAge != null && snapshotAge >= 12;
+  const stale = !terminal && snapshotAge != null && snapshotAge >= 12;
   const workerLabel = active && !queued
     ? typeof live.workerActive !== "boolean" ? "暂未确认后台执行状态；当前记录没有实时后台信息。"
       : live.workerActive ? "近期收到后台心跳；等待本步骤的下一条真实进展。"

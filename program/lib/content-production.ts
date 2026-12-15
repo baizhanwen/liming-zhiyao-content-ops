@@ -634,8 +634,11 @@ export function analysisReportSourceText(reportJson: string) {
     const script = spokenScriptSection(report);
     const reviewCoverage = analysisRecord(report.review_coverage);
     const originalMode = reviewCoverage?.manuscript === "original";
-    if (script) appendAnalysisSection(sections, originalMode ? "原始转写（未自动校对）" : reviewCoverage ? "已核对口播片段（以覆盖范围为准）" : "经校正原版口播", [script], 3_200);
-    if (reviewCoverage) appendAnalysisSection(sections, originalMode ? "口播采用方式" : "口播核对范围", [originalMode
+    const organized = reviewCoverage?.manuscript === "organized";
+    if (script) appendAnalysisSection(sections, organized ? "AI 整理口播稿" : originalMode ? "原始转写（未自动校对）" : reviewCoverage ? "已核对口播片段（以覆盖范围为准）" : "经校正原版口播", [script], 3_200);
+    if (reviewCoverage) appendAnalysisSection(sections, originalMode || organized ? "口播采用方式" : "口播核对范围", [organized
+      ? `按上下文整理原始转写，共${reviewCoverage.total_segments}段。`
+      : originalMode
       ? `用户选择直接采用原始转写，共${reviewCoverage.total_segments}段；未生成自动纠错候选，不代表识别文字已被核实。`
       : `仅采用已核对${reviewCoverage.accepted_segments}段，共${reviewCoverage.total_segments}段；${reviewCoverage.uncertain_segments}段待核对，未作为事实来源。`], 300);
     const evidence = collectAnalysisEvidence(report);

@@ -578,6 +578,70 @@ class CompactProtocolTests(unittest.TestCase):
                 if module == MODULES[1]:
                     self.assertTrue(payload["source_coverage"]["required_opening_complete"])
 
+    def test_long_review_keeps_gap_validation_and_opening_within_the_wire_budget(self):
+        media, transcript, visuals = synthetic_inputs()
+        media.info.duration_ms = 523_000
+        transcript.segments = [copy.copy(transcript.segments[0]) for _ in range(523)]
+        gaps = []
+        for index, row in enumerate(transcript.segments):
+            row.start_ms, row.end_ms = index * 1_000, index * 1_000 + 900
+            if index % 5 < 3 and len(gaps) < 308:
+                row.text = "此句仍待核对"
+                gaps.append(dict(source_segment_id=f"transcript:{index + 1:04d}",
+                                 start_ms=row.start_ms, end_ms=row.end_ms))
+        for observation in visuals.observations:
+            observation.text *= 32
+        review = dict(total_segments=523, accepted_segments=215, first_source_segment_id="transcript:0001",
+                      uncertain_segment_ids=[gap["source_segment_id"] for gap in gaps], uncertain_ranges=gaps)
+        taxonomy, dimensions, registry, base = _initial_content_state(media, transcript, visuals, review)
+        budget = taxonomy["budgets"]["standard"]["compact"]
+        for module in (MODULES[0], MODULES[1], "synthesis"):
+            with self.subTest(module=module):
+                payload, evidence, complete = _module_payload(
+                    module, [row for row in dimensions.values() if row["module"] == module],
+                    registry, list(base.values()), "standard", {}, "asr", compact=True, review_context=review,
+                )
+                wire, context = prepare_compact_request(module, payload)
+                cost = estimate_content_tokens(wire)
+                self.assertEqual(cost, payload["source_coverage"]["estimated_payload_tokens"])
+                self.assertLessEqual(cost + budget["sdk_schema_reserve_tokens"], budget["input_token_limit"])
+                self.assertFalse(complete)
+                self.assertFalse(wire["coverage"]["valid_transcript_complete"])
+                self.assertTrue(wire["review"]["first_source_pending"])
+                self.assertEqual(context.review_context, review)
+                self.assertTrue(set(evidence).isdisjoint(review["uncertain_segment_ids"]))
+                changed = copy.deepcopy(payload)
+                changed["transcript_review"]["uncertain_ranges"][-1]["end_ms"] -= 1
+                self.assertNotEqual(compact_signature(wire), compact_signature(prepare_compact_request(module, changed)[0]))
+                if module in MODULES[:2]:
+                    lines = [row["line"] for row in wire["e"] if row["s"] == "t"]
+                    self.assertEqual(lines, sorted(lines))
+                    self.assertEqual(lines[:2], [4, 5])
+                    self.assertEqual(lines[-1], 523)
+                    self.assertTrue(any(150 < line < 400 for line in lines))
+                if module == MODULES[1]:
+                    self.assertTrue(wire["coverage"]["opening"])
+                    group = next(row for row in wire["e"] if row["s"] == "g")
+                    self.assertEqual([wire["e"][i]["a"] for i in group["v"]], [0, 500, 1_000])
+                    for index in group["v"]:
+                        self.assertTrue(wire["e"][index]["excerpted"])
+                        self.assertEqual(wire["e"][index]["x"], context.evidence[index]["text"][:180])
+                    payload["model_evidence_excerpts"]["vision:0001"] = "伪造的画面描述"
+                    with self.assertRaises(CompactProtocolError):
+                        prepare_compact_request(module, payload)
+
+    def test_disabled_review_is_included_in_final_request_estimates(self):
+        costs = {}
+        def request(module, wire, budget):
+            self.assertIs(wire["transcript_review_enabled"], False)
+            costs[module] = estimate_content_tokens(wire)
+            return compact_synthetic_response(module, wire, budget)
+
+        result = build_content_analysis_bundle(*synthetic_inputs(), request, transcript_review_enabled=False)
+        status = result["content_analysis"]["module_status"]
+        for module in MODULES:
+            self.assertEqual(status[module]["source_coverage"]["estimated_payload_tokens"], costs[module])
+
     def test_single_none_and_event_tag_rules_are_explicit_and_enforced(self):
         wire, context = prepare_compact_request(MODULES[1], module_payload(MODULES[1]))
         single = next(row for row in wire["d"] if row["n"] == "可操作程度")

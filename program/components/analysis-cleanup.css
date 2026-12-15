@@ -270,3 +270,20 @@
 @media (max-width: 800px) {
   .report-player :is(video, audio) { scroll-margin-top: calc(var(--shell-topbar-height) + 8px); }
 }
+
+.analysis-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin: 12px 20px 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.analysis-pagination button {
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--brand);
+}
+.analysis-pagination button:disabled { color: var(--muted); opacity: .55; }

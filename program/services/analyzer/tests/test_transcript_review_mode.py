@@ -3,13 +3,17 @@ from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
+from test_content_provider_integration import inputs
+from test_pipeline import Media, Source, Structure, Visual
+from test_reviewed_analysis import review_inputs, run_reviewed
 
 from liming_analyzer.adapters import TranscriptOutput, TranscriptSegment
 from liming_analyzer.api_client import ClaimedJob
-from liming_analyzer.pipeline import AnalysisPipeline, _evidence_checkpoint, _restore_evidence_checkpoint
-from test_content_provider_integration import inputs
-from test_pipeline import Source, Media, Visual, Structure
-from test_reviewed_analysis import review_inputs, run_reviewed
+from liming_analyzer.pipeline import (
+    AnalysisPipeline,
+    _evidence_checkpoint,
+    _restore_evidence_checkpoint,
+)
 
 
 def test_disabled_review_uses_original_source_without_canonical_calls_and_labels_it_honestly():
@@ -46,7 +50,7 @@ def test_original_mode_cannot_reuse_reviewed_module_cache_and_resumes_its_own_ca
     assert reused_sdk.calls == []
     assert resumed.report["unified_report"]["canonical"] == raw.report["unified_report"]["canonical"]
     enabled, enabled_sdk, _ledger, _cp = run_reviewed(checkpoint=raw_cp[-1])
-    assert enabled.report["unified_report"]["outcome"]["manuscript"] == "verified"
+    assert enabled.report["unified_report"]["outcome"]["manuscript"] == "organized"
     assert len(enabled_sdk.calls) == 5
 
 

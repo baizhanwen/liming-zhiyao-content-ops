@@ -4,7 +4,7 @@ import { ArrowRight, BookOpenText, BrainCircuit, ListChecks } from "lucide-react
 import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { useEffect, useState } from "react";
 import { formatClientDate, readApiError } from "../lib/client-format";
-import { preferredOrganizationId, preferredProjectId, rememberCurrentScope } from "../lib/client-scope";
+import { fetchClientOrganizations, fetchClientProjects, preferredOrganizationId, preferredProjectId, rememberCurrentScope } from "../lib/client-scope";
 import { spaceProjectStatus, type SpaceTab } from "../lib/space-navigation";
 import { KnowledgeWorkspace } from "./KnowledgeWorkspace";
 import { ProjectMemoryWorkspace } from "./ProjectMemoryWorkspace";
@@ -45,7 +45,7 @@ export function SpaceWorkspace({ tab, requestedOrganizationId, requestedProjectI
     let managementHref = "/projects";
     async function loadSpace() {
       try {
-        const organizationsResponse = await fetch("/api/organizations", { signal });
+        const organizationsResponse = await fetchClientOrganizations("workspace", signal);
         if (!organizationsResponse.ok) throw new Error(await readApiError(organizationsResponse));
         const { organizations } = await organizationsResponse.json() as { organizations: Organization[] };
         if (signal.aborted) return;
@@ -61,7 +61,7 @@ export function SpaceWorkspace({ tab, requestedOrganizationId, requestedProjectI
 
         const organizationQuery = new URLSearchParams({ organizationId });
         managementHref = `/projects?${organizationQuery}`;
-        const projectsResponse = await fetch(`/api/projects?${organizationQuery}`, { signal });
+        const projectsResponse = await fetchClientProjects(organizationId, "workspace", signal);
         if (!projectsResponse.ok) throw new Error(await readApiError(projectsResponse));
         const { projects } = await projectsResponse.json() as { projects: Project[] };
         if (signal.aborted) return;

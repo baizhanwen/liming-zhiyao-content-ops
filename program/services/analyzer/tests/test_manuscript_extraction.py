@@ -51,6 +51,25 @@ def test_full_run_saves_manuscript_before_later_visual_failure():
     assert transcript.full_text == "请听这一句。"
 
 
+def test_contextual_organization_receives_raw_words_without_caption_correction(tmp_path, monkeypatch):
+    pipeline, job, heartbeat = pipeline_and_job(standalone=False)
+    pipeline.structure.generate_reviewed_report = True
+    transcript = TranscriptOutput("zh", (TranscriptSegment(10, 3800, "我们就就用这个方法。"),))
+    pipeline.speech.transcribe.return_value = transcript
+    local_cleanup, captions = Mock(), Mock()
+    monkeypatch.setattr("liming_analyzer.pipeline.clean_transcript", local_cleanup)
+    monkeypatch.setattr("liming_analyzer.subtitle_evidence.recover_burned_subtitles", captions)
+    path = tmp_path / "source.mp4"
+    media = NormalizedMedia(path, path, MediaInfo(3900, 800, 600, "h264", "aac"))
+
+    _, result = pipeline._extract_manuscript(job, media, None, tmp_path, heartbeat)
+
+    assert result is transcript
+    assert pipeline.artifacts.persist_manuscript.call_args.kwargs["original"] is transcript
+    local_cleanup.assert_not_called()
+    captions.assert_not_called()
+
+
 def test_no_speech_does_not_create_empty_success():
     pipeline, job, heartbeat = pipeline_and_job(standalone=True)
     pipeline.speech.transcribe.return_value = TranscriptOutput("zh", ())

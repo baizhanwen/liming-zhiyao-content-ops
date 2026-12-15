@@ -8,7 +8,7 @@ export const isLegacyAnalysisSchema = (value: unknown) => typeof value === "stri
 export const isKnownAnalysisSchema = (value: unknown) => isQualityGatedAnalysisSchema(value) || isLegacyAnalysisSchema(value);
 export const hasPassedQualityAudit = (audit: Record<string, unknown> | null) => audit?.status === "passed" && audit.acceptance_passed === true && audit.completion_status === "complete";
 
-export type AnalysisQuality = { accepted: boolean; known: boolean; legacy: boolean; issues: string[]; reviewSegmentCount?: number; manuscriptStatus?: "verified" | "original" | "needs_review" | "unavailable" | "not_applicable" };
+export type AnalysisQuality = { accepted: boolean; known: boolean; legacy: boolean; issues: string[]; reviewSegmentCount?: number; manuscriptStatus?: "verified" | "organized" | "original" | "needs_review" | "unavailable" | "not_applicable" };
 
 /** Read-only: historical report bodies and persisted task states are never rewritten. */
 export function assessAnalysisQuality(schemaVersion: unknown, report: unknown): AnalysisQuality {
@@ -45,6 +45,7 @@ export function assessAnalysisQuality(schemaVersion: unknown, report: unknown): 
         manuscriptStatus = unified.value.outcome.manuscript;
         const originalMode = unified.value.outcome.manuscript === "original";
         if (originalMode && meta?.transcript_review_enabled !== false) { validContract = false; issues.push("原始转写报告必须明确记录未启用口播校对。"); }
+        if (manuscriptStatus === "organized" && (meta?.transcript_review_enabled !== true || meta.transcript_review_method !== "contextual_cleanup")) { validContract = false; issues.push("AI 整理稿必须记录采用的口播整理方式。"); }
         const safeScript = unified.value.canonical.segments.filter(segment => segment.review_status === "accepted"
           || originalMode && segment.review_status === "original").map(segment => segment.text).join("").replace(/\s/gu, "");
         const compatibilityScript = Array.isArray(body.spoken_script) && body.spoken_script.every(item => typeof item === "string") ? body.spoken_script.join("").replace(/\s/gu, "") : null;
@@ -52,7 +53,7 @@ export function assessAnalysisQuality(schemaVersion: unknown, report: unknown): 
         const scriptSet = record(body.spoken_script_set), corrected = record(scriptSet?.corrected_original);
         if (corrected && (typeof corrected.text !== "string" || corrected.text.replace(/\s/gu, "") !== safeScript
           || !Array.isArray(corrected.paragraphs) || corrected.paragraphs.some(item => typeof item !== "string") || corrected.paragraphs.join("").replace(/\s/gu, "") !== safeScript
-          || unified.value.outcome.manuscript !== "verified" && corrected.status === "completed")) { validContract = false; issues.push("旧版完整口播入口不能把待核对稿标为已完成。"); }
+          || !["verified", "organized"].includes(unified.value.outcome.manuscript) && corrected.status === "completed")) { validContract = false; issues.push("旧版完整口播入口不能把待核对稿标为已完成。"); }
       }
     }
     const expectedBasis = manuscriptStatus === "original" || schemaVersion === "analysis.v12"
@@ -91,7 +92,8 @@ export function analysisCompletionMessage(schemaVersion: unknown, report: unknow
   });
   const failures = unified.status === "valid" ? unified.value.sections.filter(section => !["completed", "not_applicable"].includes(section.status)).map(section => {
     const specific = schemaVersion === "analysis.v12" && content.status === "valid" ? [...new Set(validationCause(content.value.module_status[section.key].validation.issues))].slice(0, 2).join("，") : "";
-    return `${names[section.key]}：${specific || reasons[section.reason ?? ""] || reasons[section.diagnostics.failure_kind ?? ""] || "所需材料或有效结果尚未取得"}`;
+    const reason = section.reason === "input_budget_exceeded" ? reasons.input_budget : reasons[section.reason ?? ""];
+    return `${names[section.key]}：${specific || reason || reasons[section.diagnostics.failure_kind ?? ""] || "所需材料或有效结果尚未取得"}`;
   }) : [];
   const details = failures.length ? failures : quality.issues.filter(issue => /[\p{Script=Han}]/u.test(issue)).slice(0, 3);
   return `部分分析已生成${review ? `，${review}` : ""}${details.length ? `；${details.join("；")}` : "，仍有内容需要核对或重试"}。`;

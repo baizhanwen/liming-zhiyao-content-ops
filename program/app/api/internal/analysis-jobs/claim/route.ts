@@ -1,4 +1,5 @@
 import { LEASED_ANALYSIS_STATUSES_SQL } from "../../../../../lib/analysis-jobs";
+import { manualArchiveJobSql } from "../../../../../lib/analysis-media";
 import { getD1 } from "../../../../../db/runtime";
 import { apiError, errorResponse } from "../../../../../lib/api-response";
 import { normalizeLeaseSeconds, normalizeWorkerId, requireAnalyzerService } from "../../../../../lib/service-auth";
@@ -46,6 +47,8 @@ export async function POST(request: Request) {
         INNER JOIN videos v ON v.id = j.video_id AND v.organization_id = j.organization_id AND v.project_id = j.project_id AND v.deleted_at IS NULL
         WHERE j.video_id IS NOT NULL AND NOT EXISTS (
           SELECT 1 FROM analysis_jobs running WHERE running.lease_owner IS NOT NULL AND running.lease_expires_at > ?
+        ) AND NOT EXISTS (
+          SELECT 1 FROM subtitle_inspections active WHERE active.status='running' AND active.lease_expires_at > ?
         ) AND (
           j.status = 'pending' OR
           (j.status IN (${LEASED_ANALYSIS_STATUSES_SQL}) AND j.lease_expires_at IS NOT NULL AND j.lease_expires_at <= ?)
@@ -55,15 +58,17 @@ export async function POST(request: Request) {
       )
       RETURNING id, organization_id, project_id, video_id, input_transcript_id, source_type, source_ref, idempotency_key, analysis_profile, status, progress, current_stage,
         lease_owner, lease_expires_at, attempt_count, version, result_key, checkpoint_stage, checkpoint_json, checkpoint_updated_at, resume_count, transcript_review_enabled, visual_analysis_mode, visual_sampling_level, execution_mode, collection_mode
-    `).bind(workerId, leaseExpiresAt, nowIso, nowIso, nowIso, nowIso, actor, nowIso, nowIso, nowIso).first<ClaimedJob>();
+    `).bind(workerId, leaseExpiresAt, nowIso, nowIso, nowIso, nowIso, actor, nowIso, nowIso, nowIso, nowIso).first<ClaimedJob>();
     if (!job) return new Response(null, { status: 204 });
 
     const source = await db.prepare(`
-      SELECT v.source_url, v.media_asset_id, m.r2_key, m.content_type, m.filename, m.size_bytes, m.sha256,
+      SELECT v.source_url, m.id AS media_asset_id, m.r2_key, m.content_type, m.filename, m.size_bytes, m.sha256,
         t.id AS transcript_id, t.version AS transcript_version, t.language AS transcript_language, t.segments_json AS transcript_segments_json
       FROM analysis_jobs j
       INNER JOIN videos v ON v.id = j.video_id AND v.organization_id = j.organization_id AND v.project_id = j.project_id
-      LEFT JOIN media_assets m ON m.id = v.media_asset_id AND m.organization_id = j.organization_id AND m.project_id = j.project_id AND m.status = 'active'
+      LEFT JOIN media_assets m ON m.id = CASE WHEN ${manualArchiveJobSql("j")} THEN j.source_ref ELSE v.media_asset_id END
+        AND m.organization_id = j.organization_id AND m.project_id = j.project_id AND m.status = 'active'
+        AND (NOT ${manualArchiveJobSql("j")} OR (m.video_id=v.id AND m.kind IN ('source_video','source_audio')))
       LEFT JOIN video_transcripts t ON t.id = j.input_transcript_id AND t.organization_id = j.organization_id AND t.project_id = j.project_id AND t.video_id = j.video_id
       WHERE j.id = ? AND j.lease_owner = ? AND j.version = ?
     `).bind(job.id, workerId, job.version).first<JobSource>();

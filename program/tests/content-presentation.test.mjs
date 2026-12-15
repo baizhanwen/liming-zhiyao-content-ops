@@ -169,6 +169,20 @@ test("a deliberately unrequested module is distinguished from a provider failure
   assert.doesNotMatch(html, /模型调用未完成/);
 });
 
+test("input rejected before a model request is reported as a budget limit", () => {
+  const report = unifiedAnalysisReportFixture();
+  const key = "text_topic_structure_audience";
+  report.unified_report.status = report.content_analysis.status = "partial";
+  report.unified_report.validation = report.content_analysis.validation = { passed: false, issues: [`${key}:input_budget_exceeded`] };
+  Object.assign(report.content_analysis.module_status[key], { status: "failed", reason: "input_budget_exceeded", validation: { passed: false, issues: ["input_budget_exceeded"] } });
+  const section = report.unified_report.sections.find(row => row.key === key);
+  Object.assign(section, { status: "failed", reason: "input_budget_exceeded", findings: [] });
+  Object.assign(section.diagnostics, { failure_kind: "schema_invalid", attempts: 0 });
+  const html = render(analysisReportView("analysis.v11", report));
+  assert.match(html, /材料超出了本模块的处理范围/);
+  assert.doesNotMatch(html, /返回内容没有通过格式检查/);
+});
+
 test("failed canonical candidates remain reviewable but cannot be copied as an accepted manuscript", () => {
   const report = unifiedAnalysisReportFixture(), content = report.content_analysis;
   report.unified_report.status = content.status = "partial";

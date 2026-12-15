@@ -10,6 +10,8 @@ test("history binds the manuscript to this report's job and completion time", ()
   assert.equal(manuscriptAssetForVersion(assets, analysis, true).id, "report");
   assert.equal(manuscriptAssetForVersion(assets, analysis, false).id, "standalone");
   assert.equal(manuscriptAssetForVersion(assets.slice(0, 1), analysis, true), undefined);
+  assert.equal(manuscriptAssetForVersion(assets, analysis, true, true), undefined);
+  assert.equal(manuscriptAssetForVersion(assets, analysis, false, true).id, "standalone");
   const latest = { source: "manual", created_at: "06", segments: [] };
   assert.equal(prefersStoredManuscript(latest, assets.at(-1), analysis, false), true);
   assert.equal(prefersStoredManuscript(latest, assets[1], analysis, true), false);

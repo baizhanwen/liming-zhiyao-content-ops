@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { index, integer, sqliteTable, text, uniqueIndex, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
+import { check, index, integer, sqliteTable, text, uniqueIndex, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 export * from "./ecommerce-schema";
 
 const id = () => text("id").primaryKey();
@@ -187,6 +187,30 @@ export const analysisJobs = sqliteTable("analysis_jobs", {
   index("idx_analysis_jobs_project_status_created").on(table.organizationId, table.projectId, table.status, table.createdAt),
   index("analysis_jobs_org_created_idx").on(table.organizationId, table.createdAt),
   index("idx_analysis_jobs_claimable").on(table.status, table.leaseExpiresAt, table.createdAt),
+]);
+
+export const subtitleInspections = sqliteTable("subtitle_inspections", {
+  id: id().notNull(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+  projectId: text("project_id").notNull().references(() => projects.id, { onDelete: "cascade" }),
+  videoId: text("video_id").notNull().references(() => videos.id, { onDelete: "cascade" }),
+  mediaAssetId: text("media_asset_id").notNull().references(() => mediaAssets.id, { onDelete: "cascade" }),
+  startMs: integer("start_ms").notNull(),
+  endMs: integer("end_ms").notNull(),
+  status: text("status", { enum: ["queued", "running", "completed", "failed"] }).notNull(),
+  leaseToken: text("lease_token"),
+  leaseExpiresAt: text("lease_expires_at"),
+  attempts: integer("attempts").notNull().default(0),
+  resultJson: text("result_json"),
+  errorCode: text("error_code"),
+  createdAt: text("created_at").notNull(),
+  expiresAt: text("expires_at").notNull(),
+}, (table) => [
+  uniqueIndex("idx_subtitle_inspections_window").on(table.organizationId, table.projectId, table.videoId, table.mediaAssetId, table.startMs, table.endMs),
+  index("idx_subtitle_inspections_queue").on(table.status, table.createdAt),
+  index("idx_subtitle_inspections_expiry").on(table.projectId, table.expiresAt),
+  check("subtitle_inspections_time", sql`${table.startMs} >= 0 AND ${table.endMs} > ${table.startMs} AND ${table.endMs} - ${table.startMs} <= 30000`),
+  check("subtitle_inspections_status", sql`${table.status} IN ('queued', 'running', 'completed', 'failed')`),
 ]);
 
 export const analyzerWorkers = sqliteTable("analyzer_workers", {

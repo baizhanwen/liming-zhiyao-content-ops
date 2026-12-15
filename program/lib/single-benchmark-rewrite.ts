@@ -42,7 +42,7 @@ export function readBenchmarkRewriteSource(reportJson: string, transcriptText?: 
   try { report = record(JSON.parse(reportJson)); } catch { /* transcript fallback */ }
   if (record(report.analysis_meta).contract_version === "analysis.v12" || record(report.unified_report).version === "unified-report.v2") {
     const unified = readUnifiedReport(report);
-    if (!unified || unified.version !== "unified-report.v2" || !["verified", "original"].includes(unified.outcome.manuscript)) return null;
+    if (!unified || unified.version !== "unified-report.v2" || !["verified", "organized", "original"].includes(unified.outcome.manuscript)) return null;
     const originalMode = unified.outcome.manuscript === "original";
     const sourceScript = unified.canonical.segments.filter(segment => segment.review_status === "accepted"
       || originalMode && segment.review_status === "original").map(segment => segment.text).join("\n\n").trim();

@@ -13,7 +13,8 @@ const manuscriptText = z.string().max(CONTENT_REPORT_MAX_UTF16_UNITS);
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const id = z.string().min(1).max(200);
 const references = z.array(id).max(24);
-const validation = z.object({ passed: z.boolean(), issues: z.array(text(300)).max(300) }).strict();
+const maxGeneralIssues = 300;
+const validation = z.object({ passed: z.boolean(), issues: z.array(text(300)).max(maxGeneralIssues) }).strict();
 export const unifiedDiagnosticsSchema = z.object({
   failure_kind: z.enum(unifiedFailureKinds).nullable(), http_status: z.number().int().min(100).max(599).nullable(),
   finish_reason: text(40).nullable(), attempts: count, elapsed_ms: z.number().finite().nonnegative(),
@@ -44,14 +45,30 @@ const unifiedV1Schema = z.object({
 const canonicalV2Schema = z.object({
   version: z.literal("canonical-transcript.v2"), status: z.enum(["completed", "original", "needs_review", "failed", "not_applicable"]),
   segments: z.array(canonicalSegment.extend({ candidate_text: manuscriptText.nullable(), review_status: z.enum(["accepted", "original", "needs_review"]), issues: z.array(text(300)).max(100) }).strict()).max(50_000),
-  paragraphs: z.array(manuscriptText).max(10_000), validation,
-}).strict();
+  paragraphs: z.array(manuscriptText).max(10_000),
+  validation: validation.extend({ issues: z.array(text(300)) }),
+}).strict().refine(canonical => {
+  // The v2 producer flattens all per-segment issues. Long transcripts can
+  // exceed the general limit only when that exact bounded list is present.
+  const { issues } = canonical.validation;
+  if (issues.length <= maxGeneralIssues) return true;
+  if (canonical.status !== "needs_review") return false;
+  let index = 0;
+  for (const segment of canonical.segments) {
+    for (const issue of segment.issues) {
+      if (issues[index] !== `${segment.source_segment_id}:${issue}`) return false;
+      index++;
+    }
+  }
+  return index === issues.length;
+}, { path: ["validation", "issues"] });
 const unifiedV2Schema = unifiedV1Schema.extend({
   version: z.literal("unified-report.v2"), canonical: canonicalV2Schema,
   outcome: z.object({ processing: z.literal("completed"), report: z.enum(["complete", "partial"]),
-    manuscript: z.enum(["verified", "original", "needs_review", "unavailable", "not_applicable"]), review_segment_count: count }).strict(),
+    manuscript: z.enum(["verified", "organized", "original", "needs_review", "unavailable", "not_applicable"]), review_segment_count: count }).strict(),
   methodology: z.object({ pipeline_version: z.literal("unified-analysis.v2"), canonical_version: z.literal("canonical-transcript.v2"),
-    module_protocol_version: z.literal("content-module-wire.v1"), transcript_basis: z.enum(["canonical", "original"]), evidence_version: z.literal("content-evidence.v1") }).strict(),
+    module_protocol_version: z.literal("content-module-wire.v1"), transcript_basis: z.enum(["canonical", "original"]), evidence_version: z.literal("content-evidence.v1"),
+    transcript_review_method: z.literal("contextual_cleanup").optional() }).strict(),
 }).strict();
 const unifiedSchema = z.discriminatedUnion("version", [unifiedV1Schema, unifiedV2Schema]);
 export type UnifiedReportV1 = z.infer<typeof unifiedV1Schema>;
@@ -98,9 +115,9 @@ export function readVideoUnifiedReport(value: unknown, content: ContentAnalysis 
     && content.validation.issues.length === 1 && content.validation.issues[0] === "content_incomplete"
     && report.sections.every(row => row.status === "completed" || row.status === "not_applicable")) {
     for (const key of ["text_expression_value", "visual"] as const) {
-      const module = content.module_status[key];
-      if (module.status === "completed" && module.validation.passed
-        && module.reason === "required_opening_evidence_incomplete" && module.source_coverage?.required_opening_complete === false) {
+      const moduleState = content.module_status[key];
+      if (moduleState.status === "completed" && moduleState.validation.passed
+        && moduleState.reason === "required_opening_evidence_incomplete" && moduleState.source_coverage?.required_opening_complete === false) {
         report.validation.issues.push(`${key}:required_opening_evidence_incomplete`);
       }
     }
@@ -128,12 +145,14 @@ export function readVideoUnifiedReport(value: unknown, content: ContentAnalysis 
   });
   const sourceIds = new Set<string>(), acceptedIds = new Set<string>();
   const reviewed = report.version === "unified-report.v2" ? report : null;
+  const contextualCleanup = reviewed?.methodology.transcript_review_method === "contextual_cleanup";
   const uncertain = reviewed?.canonical.segments.filter(segment => segment.review_status === "needs_review") ?? [];
   const uncertainIds = new Set(uncertain.map(segment => segment.source_segment_id));
   if (reviewed) {
     if (reviewed.outcome.report !== reviewed.status) add("统一报告处理结果与安全内容状态不一致。");
-    const expectedManuscript = { completed: "verified", original: "original", needs_review: "needs_review", failed: "unavailable", not_applicable: "not_applicable" }[reviewed.canonical.status];
+    const expectedManuscript = { completed: contextualCleanup ? "organized" : "verified", original: "original", needs_review: "needs_review", failed: "unavailable", not_applicable: "not_applicable" }[reviewed.canonical.status];
     if (reviewed.outcome.manuscript !== expectedManuscript || reviewed.outcome.review_segment_count !== uncertain.length) add("稿件核对状态或待核对句数不一致。");
+    if (contextualCleanup && (reviewed.canonical.status !== "completed" || reviewed.canonical.segments.some(row => row.review_status !== "accepted" || row.candidate_text !== null))) add("AI 整理稿必须保留完整的原始片段对应关系。");
     const originalMode = reviewed.canonical.status === "original";
     if (originalMode && reviewed.methodology.transcript_basis !== "original"
       || !originalMode && reviewed.canonical.status !== "not_applicable" && reviewed.methodology.transcript_basis !== "canonical"
@@ -169,7 +188,7 @@ export function readVideoUnifiedReport(value: unknown, content: ContentAnalysis 
     const accepted = reviewed ? !uncertainIds.has(segment.source_segment_id) : report.canonical.status === "completed";
     if (accepted) acceptedIds.add(segment.source_segment_id);
     if (accepted && source && (source.source !== "transcript" || source.text !== segment.text || reviewed && (source.start_ms !== segment.start_ms || source.end_ms !== segment.end_ms))) add("内容分类没有使用同一份已核对文本与来源时间。");
-    if (accepted && JSON.stringify(explicitNumbers(segment.original_text)) !== JSON.stringify(explicitNumbers(segment.text))) add("校正文本改变了原文中的数字、金额或版本，必须保留候选并人工复核。");
+    if (!contextualCleanup && accepted && JSON.stringify(explicitNumbers(segment.original_text)) !== JSON.stringify(explicitNumbers(segment.text))) add("校正文本改变了原文中的数字、金额或版本，必须保留候选并人工复核。");
   }
   if ((reviewed || report.canonical.status === "completed") && [...registry.values()].some(row => row.source === "transcript" && !(reviewed ? acceptedIds : sourceIds).has(row.id))) add("内容分析所引用的转写片段没有通过逐句核对。");
   for (const change of report.version === "unified-report.v1" ? report.canonical.changes : []) {

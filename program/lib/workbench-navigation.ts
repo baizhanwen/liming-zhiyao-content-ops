@@ -2,12 +2,16 @@ import { startTransition } from "react";
 import { navigateClientSide } from "vinext/shims/navigation";
 
 export const WORKBENCH_NAVIGATION_TIMEOUT_MS = 2_500;
+// A cold module on public HTTP can take several waves of requests. Avoid
+// throwing that progress away by reloading the entire document too early.
+const MODULE_NAVIGATION_TIMEOUT_MS = 6_000;
 const DOCUMENT_NAVIGATION_TIMEOUT_MS = 10_000;
 
 type NavigationOptions = {
   replace?: boolean;
   scroll?: boolean;
   shallow?: boolean;
+  moduleNavigation?: boolean;
   onNavigationStart?: () => void;
   onNavigationEnd?: () => void;
 };
@@ -78,14 +82,13 @@ export function navigateWorkbench(href: string, options: NavigationOptions = {})
   }
   window.addEventListener("popstate", finish);
   window.addEventListener("pagehide", finish);
-  // Vinext's RSC prefetch and navigation can require crypto.subtle to derive
-  // request URLs. A plain document request also works on non-secure LAN HTTP.
-  if (sameDestination || !window.crypto?.subtle || previousNavigation?.documentNavigation) {
+  // The client build also supports Vinext's HTTP-compatible RSC cache key.
+  if (sameDestination || previousNavigation?.documentNavigation) {
     openDocument();
     return;
   }
 
-  attemptTimer = window.setTimeout(openDocument, WORKBENCH_NAVIGATION_TIMEOUT_MS);
+  attemptTimer = window.setTimeout(openDocument, options.moduleNavigation ? MODULE_NAVIGATION_TIMEOUT_MS : WORKBENCH_NAVIGATION_TIMEOUT_MS);
   startTransition(() => {
     const path = destination.pathname + destination.search + destination.hash;
     void navigateClientSide(path, mode, options.scroll !== false, true).then(() => {

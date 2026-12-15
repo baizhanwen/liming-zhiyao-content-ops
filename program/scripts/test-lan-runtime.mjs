@@ -52,6 +52,8 @@ async function start() {
       ...(process.env.LAN_TEST_DEV_AUTH === "1" ? { DELIVERY_MODE: "0", LOCAL_DEV_AUTH: "1", TRUST_FORWARDED_IDENTITY: "1", LAN_MODE: "1", LAN_ACCESS_ORIGIN: "http://192.168.50.10:3000" } : {}),
       ANALYZER_SERVICE_TOKEN: serviceToken, ANALYZER_LLM_API_KEY: "synthetic-runtime-fixture",
       ANALYZER_LLM_BASE_URL: "https://model.example.invalid", ANALYZER_LLM_MODEL: "runtime-fixture", ANALYZER_LLM_PROVIDER: "openai",
+      ANALYZER_VISION_BASE_URL: "https://model.example.invalid", ANALYZER_VISION_MODEL: "vision-fixture",
+      ANALYZER_VISION_PROVIDER: "openai", ANALYZER_VISION_API_KEY: "synthetic-runtime-fixture",
       PROJECT_ASSISTANT_MODEL_API_KEY:"synthetic-runtime-fixture",PROJECT_ASSISTANT_MODEL_BASE_URL:"https://model.example.invalid",PROJECT_ASSISTANT_MODEL_NAME:"runtime-fixture",PROJECT_ASSISTANT_MODEL_PROVIDER:"openai",
     },
   });
@@ -119,7 +121,7 @@ const cancel = (user, jobId) => http(`/api/analysis-jobs/${jobId}/cancel`, { use
 const retry = (user, jobId) => http(`/api/analysis-jobs/${jobId}/retry`, { user, method: "POST" });
 const release = job => http(`/api/internal/analysis-jobs/${job.id}/release`, { service: true, method: "POST", body: { workerId: job.lease_owner, attempt: job.attempt_count } });
 const heartbeat = (job, status = "analyzing", progress = 90) => http(`/api/internal/analysis-jobs/${job.id}/heartbeat`, { service: true, method: "POST", body: { workerId: job.lease_owner, version: job.version, status, progress, stage: "runtime fixture", leaseSeconds: 300, browserAuth: browserAuth() } });
-const completion = job => ({ workerId: job.lease_owner, version: job.version, resultKey: `runtime-${job.id}-${job.version}`, analysis: { schemaVersion: "analysis.v7", confidence: 90, report: { fixture: true, analysis_meta: { quality_audit: { status: "passed", acceptance_passed: true, completion_status: "complete" } } }, modelProvider: "fixture", modelName: "fixture" }, transcript: { language: "zh", fullText: "隔离环境测试文本", segments: [], confidence: 90 } });
+const completion = job => ({ workerId: job.lease_owner, version: job.version, resultKey: `runtime-${job.id}-${job.version}`, analysis: { schemaVersion: "analysis.v7", confidence: 90, report: { fixture: true, analysis_meta: { visual_analysis_mode: job.visual_analysis_mode, visual_sampling_level: job.visual_sampling_level, quality_audit: { status: "passed", acceptance_passed: true, completion_status: "complete" } } }, modelProvider: "fixture", modelName: "fixture" }, transcript: { language: "zh", fullText: "隔离环境测试文本", segments: [], confidence: 90 } });
 const complete = (job, body = completion(job)) => http(`/api/internal/analysis-jobs/${job.id}/complete`, { service: true, method: "POST", body });
 async function analyzing(job) { const data = expect(await heartbeat(job), 200); return { ...job, ...data.job }; }
 async function count(sql, ...args) { return (await db.prepare(sql).bind(...args).first()).n; }
@@ -158,6 +160,17 @@ try {
       assert.deepEqual(new Set(listing.jobs.map(x => x.id)), new Set(batch.filter(x => x.user.project === user.project).map(x => x.job.id)));
       assert.equal(listing.queue.waitingCount, 10);
     }
+    const user = users[0];
+    const listUrl = `/api/videos?${scope(user)}&page=1`;
+    const page = expect(await http(listUrl, { user }), 200);
+    assert.equal(page.page, 1);
+    assert.equal(page.jobs.length, 5);
+    const active = expect(await http(`${listUrl}&activeId=${batch[0].job.id}`, { user }), 200);
+    assert.equal(active.progressOnly, true);
+    assert.equal(active.videos, undefined);
+    assert.deepEqual(active.jobs.map(job => job.id), [batch[0].job.id]);
+    const foreign = expect(await http(`${listUrl}&activeId=${batch[1].job.id}`, { user }), 200);
+    assert.ok(!foreign.progressOnly && !foreign.jobs.some(job => job.id === batch[1].job.id));
     expect(await http(`/api/videos?${scope(users[1])}`, { user: users[0] }), 403);
     expect(await http(`/api/videos?${scope(users[10])}`, { user: users[0] }), 403);
     expect(await cancel(users[10], batch[0].job.id), 403);
@@ -240,7 +253,7 @@ try {
   await scenario("过期租约带检查点恢复并拒绝旧 Worker 写入", async () => {
     expect(await submit(users[0]), 202);
     const job = await analyzing(expect(await claim("runtime-expired"), 200).job);
-    expect(await http(`/api/internal/analysis-jobs/${job.id}/checkpoint`, { service: true, method: "POST", body: { workerId: job.lease_owner, version: job.version, stage: "evidence_ready", checkpoint: { checkpoint_version: 1, fixture: "recover-me" } } }), 201);
+    expect(await http(`/api/internal/analysis-jobs/${job.id}/checkpoint`, { service: true, method: "POST", body: { workerId: job.lease_owner, version: job.version, stage: "evidence_ready", checkpoint: { checkpoint_version: 1, visual_analysis_mode: job.visual_analysis_mode, visual_sampling_level: job.visual_sampling_level, fixture: "recover-me" } } }), 201);
     // Fault injection is confined to this test database; no wall-clock delay.
     await db.prepare("UPDATE analysis_jobs SET lease_expires_at = ? WHERE id = ?").bind(new Date(Date.now() - 1000).toISOString(), job.id).run();
     const resumed = expect(await claim("runtime-recovered"), 200).job;
@@ -252,8 +265,11 @@ try {
     for (let round = 0; round < burstRounds; round++) {
       expect(await claim(`runtime-burst-${round}`), 204);
       const submissions = users.slice(0, 10).map(user => submit(user));
-      const reads = Array.from({ length: 10 }, async () => {
-        for (const user of users.slice(0, 10)) expect(await http(`/api/videos?${scope(user)}`, { user }), 200);
+      const reads = Array.from({ length: 10 }, async (_, index) => {
+        for (const user of users.slice(0, 10)) {
+          const listing = expect(await http(`/api/videos?${scope(user)}${index % 2 ? "&page=1" : ""}`, { user }), 200);
+          if (index % 2) assert.ok(listing.videos.length <= 20 && listing.jobs.length <= listing.videos.length);
+        }
       });
       const responses = await Promise.all(submissions);
       await Promise.all(reads);
@@ -470,11 +486,14 @@ try {
 
   await scenario("metric offsets, legacy aliases and UTC analytics: actual HTTP/D1",async()=>{
     const user=users[0],publication=await db.prepare("SELECT id FROM publication_records WHERE organization_id=? AND project_id=? AND status='published' LIMIT 1").bind(user.org,user.project).first();assert.ok(publication);
-    const row={publicationId:publication.id,observedAt:"2026-10-12T08:00:00+08:00",views:700};const body={organizationId:user.org,projectId:user.project,source:"csv",rows:[row]};
+    // Keep the offset alias within the rolling 30-day analytics window.
+    const day = new Date().toISOString().slice(0, 10);
+    const offsetTime = day + "T08:00:00+08:00", utcTime = day + "T00:00:00Z";
+    const row={publicationId:publication.id,observedAt:offsetTime,views:700};const body={organizationId:user.org,projectId:user.project,source:"csv",rows:[row]};
     expect(await http('/api/performance',{user,method:'POST',body}),201);
-    expect(await http('/api/performance',{user,method:'POST',body:{...body,rows:[{...row,observedAt:'2026-10-12T00:00:00Z'}]}}),409);
-    await db.prepare("UPDATE publication_metric_snapshots SET observed_at='2026-10-12T08:00:00+08:00' WHERE publication_id=? AND views=700").bind(publication.id).run();
-    const duplicate=expect(await http('/api/performance',{user,method:'POST',body:{...body,rows:[{...row,observedAt:'2026-10-12T00:00:00Z',views:999}]}}),201).import;assert.equal(duplicate.accepted_count,0);
+    expect(await http('/api/performance',{user,method:'POST',body:{...body,rows:[{...row,observedAt:utcTime}]}}),409);
+    await db.prepare("UPDATE publication_metric_snapshots SET observed_at=? WHERE publication_id=? AND views=700").bind(offsetTime,publication.id).run();
+    const duplicate=expect(await http('/api/performance',{user,method:'POST',body:{...body,rows:[{...row,observedAt:utcTime,views:999}]}}),201).import;assert.equal(duplicate.accepted_count,0);
     const scopeQuery=`organizationId=${user.org}&projectId=${user.project}`;const analytics=expect(await http('/api/analytics?'+scopeQuery+'&days=30',{user}),200);assert.ok(analytics.contentPerformance.some(work=>work.publicationId===publication.id&&work.views===700));
     const platform={organizationId:user.org,projectId:user.project,source:'csv',format:'douyin_16',asOfAt:'2026-10-12T08:00:00.1234+08:00',rows:[{platformWorkId:'offset-fixture',title:'Synthetic offset work',publishedAt:'2026-10-01T08:00:00+08:00',views:800}]};
     expect(await http('/api/performance',{user,method:'POST',body:platform}),201);
@@ -490,7 +509,9 @@ try {
     })));
     const outcomes=[];
     for(const action of ["cancel","retry"]){
-      if(action==="retry") await db.prepare("UPDATE analysis_jobs SET status='failed',checkpoint_stage='evidence_ready',checkpoint_json=? WHERE id=?").bind(JSON.stringify({metadata:{sentinel:true}}),jobId).run();
+      if(action==="retry") await db.prepare(`UPDATE analysis_jobs SET status='failed', checkpoint_stage='evidence_ready',
+        checkpoint_json=json_object('metadata',json_object('sentinel',1),'visual_analysis_mode',visual_analysis_mode,'visual_sampling_level',visual_sampling_level)
+        WHERE id=?`).bind(jobId).run();
       for(const failure of ["audit","event"]){
         const before=await snapshot(),name=`synthetic_job_action_${action}_${failure}`;
         const table=failure==="audit"?"audit_logs":"analysis_job_events",key=failure==="audit"?"target_id":"job_id";

@@ -67,6 +67,8 @@ class SyntheticTransport:
                 value["c"][0]["e"] = list(range(30))
         elif task == "canonical_transcript":
             value = {"segments": [{"s": row["s"], "t": row["t"]} for row in payload["segments"]]}
+        elif payload.get("method") == "contextual_cleanup":
+            value = {"segments": payload["segments"]}
         else:
             value = {"patches": [], "uncertain": [{"s": 2, "reason": "仍需听原片核对"}]
                      if self.pending_after_length else [], "punctuation": []}

@@ -90,6 +90,11 @@ export function readAnalysisModuleRetryState(checkpointJson: string | null | und
   const progress = checkpoint && record(checkpoint.unified_progress) ? checkpoint.unified_progress : null;
   const matchingCheckpoint = Boolean(checkpoint && progress?.version === (reviewed ? "unified-progress.v2" : "unified-progress.v1")
     && progress.protocol_version === (reviewed ? "unified-analysis.v2" : "unified-analysis.v1") && progress.source_signature === unified.value.source_signature);
+  const savedManuscript = record(progress?.canonical) ? progress.canonical : null;
+  const hasSavedOrganizedScript = reviewed?.outcome.manuscript !== "organized"
+    || (savedManuscript?.validation_version === "contextual-cleanup.v1" && savedManuscript.status === "completed"
+      && hash(savedManuscript.result_hash) && Array.isArray(savedManuscript.segments)
+      && savedManuscript.segments.length === reviewed.canonical.segments.length);
   const cachedModules = record(progress?.modules) ? progress.modules : null;
   const independentOcrRecovery = Boolean(matchingCheckpoint && checkpoint && reviewed && content && canonicalNeedsReview
     && ["partial", "failed"].includes(jobStatus ?? "") && hasMatchingReviewOcr(checkpoint, content, reviewed.canonical)
@@ -107,17 +112,22 @@ export function readAnalysisModuleRetryState(checkpointJson: string | null | und
       && moduleState.status === "not_acquired" && ["required_evidence_not_acquired", "trusted_transcript_not_acquired"].includes(moduleState.reason ?? "");
   }) : [];
   const failedModuleKeys: AnalysisModuleRetryKey[] = [...new Set([...reportedFailedModuleKeys, ...recoverableTextModuleKeys])];
-  const defaultModuleKeys = recoverableTextModuleKeys.length ? failedModuleKeys.filter(key => key !== "canonical")
+  // When a module exhausted its input budget despite having trusted speech,
+  // retry the affected analysis with that speech rather than reviewing it again.
+  const hasUsableSpeech = reviewed?.canonical.segments.some(segment => segment.review_status === "accepted" && segment.text.trim());
+  const recoverableBudgetFailure = hasUsableSpeech && unified.value.sections.some(section =>
+    section.status === "failed" && section.reason === "input_budget_exceeded");
+  const defaultModuleKeys = recoverableTextModuleKeys.length || recoverableBudgetFailure ? failedModuleKeys.filter(key => key !== "canonical")
     : failedModuleKeys.includes("canonical") ? ["canonical" as const] : failedModuleKeys;
   const completeCache = cachedModules && unifiedModuleKeys.every(key => {
     const cachedModule = cachedModules[key];
     return record(cachedModule) && cachedModule.status === "completed" && typeof cachedModule.signature === "string" && /^[a-f\d]{64}$/u.test(cachedModule.signature)
       && record(cachedModule.validation) && cachedModule.validation.passed === true && record(cachedModule.response) && Array.isArray(cachedModule.findings);
   });
-  const reportRevalidationAvailable = Boolean(["partial", "failed"].includes(jobStatus ?? "") && matchingCheckpoint && completeCache && record(progress?.canonical)
+  const reportRevalidationAvailable = Boolean(["partial", "failed"].includes(jobStatus ?? "") && matchingCheckpoint && hasSavedOrganizedScript && completeCache && record(progress?.canonical)
     && ["completed", "original", "needs_review", "not_applicable"].includes(String(progress.canonical.status))
     && unified.value.sections.every(section => section.status === "completed"));
-  const available = matchingCheckpoint && Boolean(failedModuleKeys.length || reportRevalidationAvailable);
+  const available = matchingCheckpoint && hasSavedOrganizedScript && Boolean(failedModuleKeys.length || reportRevalidationAvailable);
   return { available, reportRevalidationAvailable, failedModuleKeys, defaultModuleKeys, recoverableTextModuleKeys, blockedModuleKeys, incompleteUpstream, checkpoint, sourceSignature: unified.value.source_signature, reviewSegmentIds, canonicalNeedsReview, schema };
 }
 

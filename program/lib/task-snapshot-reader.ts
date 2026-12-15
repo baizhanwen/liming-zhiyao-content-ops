@@ -1,8 +1,8 @@
 import { initialTaskRefresh, type TaskRefreshState } from "./task-progress-view.ts";
 
 /** A read owns its snapshot clock. Polling never changes a task's real progress. */
-export function createTaskSnapshotReader<T>({ read, onData, onConnection, timeoutMs = 15_000, now = Date.now }: {
-  read: (signal: AbortSignal) => Promise<T>;
+export function createTaskSnapshotReader<T, Query = void>({ read, onData, onConnection, timeoutMs = 15_000, now = Date.now }: {
+  read: (signal: AbortSignal, query?: Query) => Promise<T>;
   onData: (data: T, receivedAt: number) => void;
   onConnection: (connection: TaskRefreshState) => void;
   timeoutMs?: number;
@@ -20,7 +20,7 @@ export function createTaskSnapshotReader<T>({ read, onData, onConnection, timeou
     if (!disposed) onConnection({ ...connection });
   }
 
-  function refresh(): Promise<void> {
+  function refresh(query?: Query): Promise<void> {
     if (disposed) return Promise.resolve();
     if (pending) return pending;
     controller = new AbortController();
@@ -37,7 +37,7 @@ export function createTaskSnapshotReader<T>({ read, onData, onConnection, timeou
     });
     pending = (async () => {
       try {
-        const data = await Promise.race([Promise.resolve().then(() => read(current.signal)), timedOut]);
+        const data = await Promise.race([Promise.resolve().then(() => read(current.signal, query)), timedOut]);
         if (disposed || generation !== readGeneration) return;
         const receivedAt = now();
         onData(data, receivedAt);

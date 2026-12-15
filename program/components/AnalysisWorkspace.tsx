@@ -18,6 +18,7 @@ import { AnalysisCollectionModeSelect } from "./AnalysisCollectionModeSelect";
 import { ANALYSIS_COLLECTION_MODE_LABELS, normalizeAnalysisCollectionMode, type AnalysisCollectionMode } from "../lib/analysis-collection-mode";
 import TaskProgress, { initialTaskRefresh, type TaskRefreshState } from "./TaskProgress";
 import type { TaskProgressSnapshot } from "../lib/task-progress-view";
+import { VIDEO_LIST_REFRESH_MS, videoListParams, watchVisibleRefresh, type VideoListQuery } from "../lib/video-list-refresh";
 import { createTaskSnapshotReader } from "../lib/task-snapshot-reader";
 import { mediaErrorPresentation } from "../lib/media-error-view";
 import { useWorkspaceInitialization } from "./useWorkspaceInitialization";
@@ -31,7 +32,8 @@ type Video = VideoPlatformInfo & { analysis_id?: string | null; id: string; plat
 type Job = Partial<Parameters<typeof materialCardState>[0]> & { missing_report_modules?: string[] | null; model_call_count?: number; model_unknown_usage_count?: number; enqueued_at?: string; id: string; video_id: string; status: string; analysis_profile: string; visual_analysis_mode?: VisualAnalysisMode; visual_sampling_level?: VisualSamplingLevel | null; execution_mode?: AnalysisExecutionMode; collection_mode?: AnalysisCollectionMode; progress: number; current_stage: string | null; error_code: string | null; error_message: string | null; retry_count: number; lease_expires_at: string | null; checkpoint_stage: string | null; checkpoint_updated_at: string | null; resume_count: number; taskProgress?: TaskProgressSnapshot; segment_progress?: { total: number; completed: number; failed: number; inProgress: number; remaining: number; segments: Array<{ windowKey: string; index: number; startMs: number; endMs: number; status: "pending" | "in_progress" | "completed" | "failed"; attempts: number; error: string | null }> } | null; created_at: string; updated_at: string };
 type ServiceStatus = { checkedAt: string; credentialConfigured: boolean; modelConfigured: boolean; publicLinkCookieConfigured: boolean; uploadedCookieConfigured: boolean; publicLinkAuthenticationMode: "anonymous" | "browser" | "cookie_file" | "none"; browserLoginStatus: "logged_in" | "not_logged_in" | "unavailable" | "disabled" | "checking" | "unknown"; browserLoginDetected: boolean; browserLoginBrowser: string | null; browserLoginCheckedAt: string | null; browserLoginMessage: string | null; cookieUpdatedAt: string | null; canManageCookies: boolean; analyzerOnline: boolean; lastWorkerHeartbeat: string | null };
 type QueueStatus = { sampleCount: number; averageSeconds: number | null; waitingCount: number; runningCount: number; stoppingCount: number; ownCount: number; outstandingCount: number; userLimit: number; hostLimit: number };
-type VideoListResponse = { videos: Video[]; jobs: Job[]; canWrite: boolean; service: ServiceStatus; queue: QueueStatus };
+type VideoListResponse = { progressOnly?: false; page: number; hasMore: boolean; videos: Video[]; jobs: Job[]; canWrite: boolean; service: ServiceStatus; queue: QueueStatus }
+  | { progressOnly: true; checkedAt: string; jobs: Job[]; canWrite: boolean; queue: Partial<QueueStatus> };
 
 const stages = ["媒体入库", "音频处理", "语音转写", "字幕与关键帧", "结构化分析", "生成报告"];
 const statusLabels: Record<string, string> = { pending: "等待中", queued: "已排队", downloading: "获取媒体", processing: "处理媒体", transcribing: "语音转写", extracting: "提取画面", analyzing: "结构分析", completed: "已完成", partial: "部分完成", failed: "失败", cancelled: "已取消" };
@@ -197,7 +199,9 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
   const uploadSelectionVersion = useRef(0);
   const [taskConnection, setTaskConnection] = useState<TaskRefreshState>({ ...initialTaskRefresh });
   const [taskSnapshotTimes, setTaskSnapshotTimes] = useState<Record<string, number>>({});
-  const taskReader = useRef<{ key: string; reader: ReturnType<typeof createTaskSnapshotReader<VideoListResponse>> } | null>(null);
+  const [pagination, setPagination] = useState({ page: 1, hasMore: false });
+  const taskReader = useRef<{ key: string; state: { page: number; lastFullAt: number; activeIds: string[] };
+    reader: ReturnType<typeof createTaskSnapshotReader<VideoListResponse, VideoListQuery>> } | null>(null);
   const projectLoadSequence = useRef(0);
   const requestedTaskScope = useRef({ organizationId: "", projectId: "" });
 
@@ -205,32 +209,49 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
     taskReader.current?.reader.dispose(); taskReader.current = null;
     uploadSelectionVersion.current += 1;
     setUploadEstimates([]); setInspectingFiles(false); setUploadProgress(""); setSubmitMessage("");
+    setPagination({ page: 1, hasMore: false });
     setVideos([]); setJobs([]); setService(null); setQueue(null); setCanWrite(false);
     setJobFeedback({}); setRetryCollectionModes({}); setCookieMessage(""); setCookieUpdating(false); setCookieDeleting(false);
     setTaskConnection({ ...initialTaskRefresh }); setTaskSnapshotTimes({});
   }, []);
 
-  const loadVideos = useCallback(async (orgId: string, projId: string) => {
+  const loadVideos = useCallback(async (orgId: string, projId: string, query?: VideoListQuery) => {
     if (requestedTaskScope.current.organizationId !== orgId || requestedTaskScope.current.projectId !== projId) return;
     if (!orgId || !projId) { clearTaskScope(); return; }
     const key = `${orgId}:${projId}`;
     if (taskReader.current?.key !== key) {
       clearTaskScope();
-      const reader = createTaskSnapshotReader<VideoListResponse>({
-        read: async (signal) => {
-          const response = await scopedFetch(`/api/videos?organizationId=${encodeURIComponent(orgId)}&projectId=${encodeURIComponent(projId)}`, { signal }, { organizationId: orgId, projectId: projId });
+      const state = { page: 1, lastFullAt: 0, activeIds: [] as string[] };
+      const reader = createTaskSnapshotReader<VideoListResponse, VideoListQuery>({
+        read: async (signal, options) => {
+          const params = videoListParams(orgId, projId, state, options);
+          const response = await scopedFetch(`/api/videos?${params}`, { signal, cache: "no-store" }, { organizationId: orgId, projectId: projId });
           if (!response.ok) throw new Error(await readError(response));
           return await response.json() as VideoListResponse;
         },
         onData: (body, receivedAt) => {
-          setVideos(body.videos); setJobs(body.jobs); setCanWrite(body.canWrite); setService(body.service); setQueue(body.queue);
-          setTaskSnapshotTimes(Object.fromEntries(body.jobs.map((job) => [job.id, receivedAt])));
+          setCanWrite(body.canWrite);
+          const times = Object.fromEntries(body.jobs.map(job => [job.id, receivedAt]));
+          if (body.progressOnly) {
+            const updates = new Map(body.jobs.map(job => [job.id, job]));
+            setJobs(current => current.map(job => updates.has(job.id) ? { ...job, ...updates.get(job.id) } : job));
+            setTaskSnapshotTimes(current => ({ ...current, ...times }));
+            setQueue(current => current && { ...current, ...body.queue });
+            setService(current => current && { ...current, canManageCookies: body.canWrite });
+            return;
+          }
+          state.page = body.page ?? 1;
+          state.lastFullAt = receivedAt;
+          state.activeIds = body.jobs.filter(job => activeJobStatuses.has(job.status)).map(job => job.id);
+          setPagination({ page: state.page, hasMore: Boolean(body.hasMore) });
+          setVideos(body.videos); setJobs(body.jobs); setService(body.service); setQueue(body.queue);
+          setTaskSnapshotTimes(times);
         },
         onConnection: setTaskConnection,
       });
-      taskReader.current = { key, reader };
+      taskReader.current = { key, state, reader };
     }
-    await taskReader.current.reader.refresh();
+    await taskReader.current.reader.refresh(query);
   }, [clearTaskScope]);
 
   const loadProjects = useCallback(async (orgId: string, preferred = "") => {
@@ -243,14 +264,25 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
   }, [loadVideos, clearTaskScope]);
 
   useWorkspaceInitialization({ initialOrganizationId, initialProjectId, setOrganizations, setOrganizationId, loadProjects, setError, setLoading });
+  const liveUpdates = jobs.some(job => activeJobStatuses.has(job.status)) || Boolean(taskConnection.error);
   useEffect(() => {
     if (!organizationId || !projectId) return;
-    const timer = window.setInterval(() => { void loadVideos(organizationId, projectId).catch(() => undefined); }, 4_000);
-    return () => window.clearInterval(timer);
-  }, [loadVideos, organizationId, projectId]);
+    return watchVisibleRefresh(document, tick => {
+      const timer = window.setInterval(tick, liveUpdates ? 4_000 : VIDEO_LIST_REFRESH_MS);
+      return () => window.clearInterval(timer);
+    }, query => { void loadVideos(organizationId, projectId, query).catch(() => undefined); });
+  }, [loadVideos, organizationId, projectId, liveUpdates]);
   useEffect(() => () => { projectLoadSequence.current += 1; taskReader.current?.reader.dispose(); taskReader.current = null; }, []);
 
-  function appendCreated(body: { video: Video; job: Job }) { setVideos((current) => [body.video, ...current.filter((video) => video.id !== body.video.id)]); setJobs((current) => [body.job, ...current.filter((job) => job.id !== body.job.id)]); setTaskSnapshotTimes((current) => ({ ...current, [body.job.id]: Date.now() })); }
+  function appendCreated(body: { video: Video; job: Job }) {
+    if (taskReader.current) {
+      taskReader.current.state.page = 1;
+      taskReader.current.state.lastFullAt = 0;
+    }
+    setVideos((current) => [body.video, ...current.filter((video) => video.id !== body.video.id)]);
+    setJobs((current) => [body.job, ...current.filter((job) => job.video_id !== body.video.id)]);
+    setTaskSnapshotTimes((current) => ({ ...current, [body.job.id]: Date.now() }));
+  }
 
   async function submitUrl(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -539,9 +571,9 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
             <div>
               <label className="analysis-transcript-review-toggle">
                 <input type="checkbox" form="analysis-link-intake" name="transcriptReviewEnabled" checked={transcriptReviewEnabled} onChange={(event) => setTranscriptReviewEnabled(event.target.checked)} disabled={loading || submitting} aria-describedby="analysis-transcript-review-help" />
-                <span>提出口播纠错候选</span>
+                <span>用 AI 整理口播稿</span>
               </label>
-              <p id="analysis-transcript-review-help">未勾选时直接使用原始转写。</p>
+              <p id="analysis-transcript-review-help">开启后按上下文理顺口播，保留原来的结构和大意，并用整理稿做内容分析。未勾选时直接使用原始转写。</p>
             </div>
             <label className="analysis-intake-note" htmlFor="analysis-url-note">内部备注（可选）
               <input id="analysis-url-note" form="analysis-link-intake" name="title" maxLength={120} placeholder="例如：管理者选题参考" />
@@ -552,8 +584,13 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
       </details>
     </aside>}
       <article className="panel video-list-panel">
-        <div className="panel-heading"><div><h2>分析记录</h2><span>当前空间共 {videos.length} 条</span></div>{queue && <span className="queue-baseline">{queue.sampleCount ? `参考最近 ${queue.sampleCount} 次耗时` : "完成首个任务后显示预计时间"}</span>}</div>
-        {videos.length === 0 ? <div className="list-empty">{canWrite ? "提交一条抖音链接或上传本地媒体，开始分析。" : "当前空间暂无分析任务。"}</div> : <div className="analysis-list">{videos.map((video) => {
+        <div className="panel-heading"><div><h2>分析记录</h2><span>本页 {videos.length} 条</span></div>{queue && <span className="queue-baseline">{queue.sampleCount ? `参考最近 ${queue.sampleCount} 次耗时` : "完成首个任务后显示预计时间"}</span>}</div>
+        {(pagination.hasMore || pagination.page > 1) && <nav className="analysis-pagination" aria-label="分析记录翻页">
+          <button type="button" disabled={pagination.page <= 1 || taskConnection.pending || submitting} onClick={() => { void loadVideos(organizationId, projectId, { page: pagination.page - 1 }).catch(() => undefined); }}>上一页</button>
+          <span aria-live="polite">第 {pagination.page} 页</span>
+          <button type="button" disabled={!pagination.hasMore || taskConnection.pending || submitting} onClick={() => { void loadVideos(organizationId, projectId, { page: pagination.page + 1 }).catch(() => undefined); }}>下一页</button>
+        </nav>}
+        {videos.length === 0 ? <div className="list-empty">{pagination.page > 1 ? "本页已无记录，请返回上一页。" : canWrite ? "提交一条抖音链接或上传本地媒体，开始分析。" : "当前空间暂无分析任务。"}</div> : <div className="analysis-list">{videos.map((video) => {
           const job = jobs.find((item) => item.video_id === video.id);
           const detailHref = `/analysis/${encodeURIComponent(video.id)}?${new URLSearchParams({ organizationId, projectId })}`;
           const missingReport = video.analysis_id === null && (!job || Boolean(job.is_imported_job));
@@ -564,7 +601,7 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
           const canChangeCollection = Boolean(job && failed && video.source_type === "url" && !resumableCheckpointStages.has(job.checkpoint_stage ?? "") && !job.is_imported_job && canWrite && !video.is_reference);
           const retryCollectionMode = job ? retryCollectionModes[job.id] ?? normalizeAnalysisCollectionMode(job.collection_mode) : "anonymous";
           const retryNeedsCookie = canChangeCollection && retryCollectionMode === "cookie" && !uploadedCookieReady;
-          const stale = Boolean(job && active && job.lease_expires_at && new Date(job.lease_expires_at).getTime() <= new Date(service?.checkedAt || 0).getTime()); const timing = job ? queueLabel(job, jobs, queue) : "";
+          const stale = Boolean(job && active && job.lease_expires_at && new Date(job.lease_expires_at).getTime() <= new Date(job.taskProgress?.observedAt || service?.checkedAt || 0).getTime()); const timing = job ? queueLabel(job, jobs, queue) : "";
           const missingModules = job?.missing_report_modules;
           const guidance = job && !reportGenerated && !missingModules?.length ? guidanceForJob(job) : "";
           const errorMessage = reportGenerated ? "" : missingModules?.length ? `待生成：${missingModules.join("、")}` : job ? visibleJobError(job) : video.error_message || "";

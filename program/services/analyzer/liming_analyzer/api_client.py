@@ -1,24 +1,26 @@
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import urlencode
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Protocol
+from urllib.parse import urlencode
 
 if TYPE_CHECKING:
     from .adapters import SourceMetadata
 
 logger = logging.getLogger(__name__)
 SOURCE_UPLOAD_TIMEOUT_SECONDS = 120
+_SUBTITLE_INSPECTION_SOURCE_LIMIT = 1024 * 1024 * 1024
 
 
 class AnalyzerApiError(RuntimeError):
@@ -66,6 +68,16 @@ class ClaimedJob:
     resume_count: int = 0
     attempt_count: int = 0
     lease_expires_at: str | None = None
+
+
+@dataclass(frozen=True)
+class ClaimedSubtitleInspection:
+    id: str
+    start_ms: int
+    end_ms: int
+    lease_token: str
+    size_bytes: int
+    sha256: str
 
 
 @dataclass(frozen=True)
@@ -141,18 +153,22 @@ class AnalyzerApiClient:
         self._last_browser_auth = status
         self._last_browser_auth_at = time.monotonic()
         return status
-    def _post(self, path: str, payload: Mapping[str, Any], *, allow_empty: bool = False) -> Mapping[str, Any] | None:
+    def _post(self, path: str, payload: Mapping[str, Any], *, allow_empty: bool = False,
+              request_headers: Mapping[str, str] | None = None,
+              timeout_seconds: float | None = None) -> Mapping[str, Any] | None:
         arguments = (
             "POST",
             f"{self.base_url}{path}",
-            {"Authorization": f"Bearer {self._token}", "Content-Type": "application/json", "Accept": "application/json"},
+            {"Authorization": f"Bearer {self._token}", "Content-Type": "application/json",
+             "Accept": "application/json", **(request_headers or {})},
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
         )
         # Heartbeats run in the owner process; a stalled local HTTP connection
         # must not postpone subprocess timeout/cancellation for 30 seconds.
         try:
-            status, raw = (_urllib_transport(*arguments, timeout_seconds=3)
-                           if path.endswith("/heartbeat") and self._transport is _urllib_transport
+            timeout = 3 if path.endswith("/heartbeat") else timeout_seconds
+            status, raw = (_urllib_transport(*arguments, timeout_seconds=timeout)
+                           if timeout is not None and self._transport is _urllib_transport
                            else self._transport(*arguments))
         except OSError as error:
             if not path.endswith("/heartbeat"):
@@ -171,6 +187,52 @@ class AnalyzerApiClient:
         if not isinstance(data, dict):
             raise AnalyzerApiError(status, "INVALID_RESPONSE", "response must be an object")
         return data
+
+    def claim_subtitle_inspection(self) -> ClaimedSubtitleInspection | None:
+        try:
+            response = self._post("/api/internal/subtitle-inspections/claim",
+                                  {"workerId": self.worker_id}, allow_empty=True, timeout_seconds=3)
+        except AnalyzerApiError as error:
+            if error.status == 404:
+                # Older web versions do not expose this queue.
+                return None
+            raise
+        if response is None:
+            return None
+        row = response.get("inspection")
+        if not isinstance(row, dict):
+            raise AnalyzerApiError(200, "INVALID_RESPONSE", "subtitle inspection claim is malformed")
+        inspection_id, lease_token, sha256 = (row.get(key) for key in ("id", "leaseToken", "sha256"))
+        start_ms, end_ms, size_bytes = (row.get(key) for key in ("startMs", "endMs", "sizeBytes"))
+        if (
+            not isinstance(inspection_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", inspection_id)
+            or not isinstance(lease_token, str) or not re.fullmatch(r"[a-zA-Z0-9_.=-]{1,200}", lease_token)
+            or not isinstance(sha256, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", sha256)
+            or type(start_ms) is not int or type(end_ms) is not int or start_ms < 0
+            or not 0 < end_ms - start_ms <= 30_000 or end_ms > 24 * 60 * 60 * 1000
+            or type(size_bytes) is not int or not 0 < size_bytes <= _SUBTITLE_INSPECTION_SOURCE_LIMIT
+        ):
+            raise AnalyzerApiError(200, "INVALID_RESPONSE", "subtitle inspection claim is malformed")
+        return ClaimedSubtitleInspection(inspection_id, start_ms, end_ms, lease_token, size_bytes, sha256)
+
+    def complete_subtitle_inspection(self, inspection: ClaimedSubtitleInspection,
+                                     payload: Mapping[str, Any]) -> None:
+        self._post(f"/api/internal/subtitle-inspections/{inspection.id}", payload,
+                   request_headers={"X-Inspection-Lease": inspection.lease_token},
+                   timeout_seconds=10)
+
+    def download_subtitle_inspection_source(self, inspection: ClaimedSubtitleInspection,
+                                            destination: Path) -> Path:
+        request = urllib.request.Request(
+            f"{self.base_url}/api/internal/subtitle-inspections/{inspection.id}",
+            headers={"Accept": "application/octet-stream"}, method="GET",
+        )
+        request.add_unredirected_header("Authorization", f"Bearer {self._token}")
+        request.add_unredirected_header("X-Inspection-Lease", inspection.lease_token)
+        return self._download_verified_source(
+            request, destination, max_bytes=_SUBTITLE_INSPECTION_SOURCE_LIMIT,
+            expected_size=inspection.size_bytes, expected_sha256=inspection.sha256,
+        )
 
     def claim(self, lease_seconds: int = 300) -> ClaimedJob | None:
         payload: dict[str, Any] = {"workerId": self.worker_id, "leaseSeconds": lease_seconds}
@@ -403,6 +465,13 @@ class AnalyzerApiClient:
             headers=headers,
             method="GET",
         )
+        return self._download_verified_source(request, destination, max_bytes=max_bytes,
+                                              expected_size=expected_size, expected_sha256=expected_sha256)
+
+    @staticmethod
+    def _download_verified_source(request: urllib.request.Request, destination: Path, *,
+                                  max_bytes: int, expected_size: Any = None,
+                                  expected_sha256: Any = None) -> Path:
         destination.parent.mkdir(parents=True, exist_ok=True); partial = destination.with_name(f"{destination.name}.part"); written = 0
         digest = hashlib.sha256()
         try:

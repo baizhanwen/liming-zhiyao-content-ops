@@ -379,10 +379,12 @@ class AnalysisPipeline:
         if not transcript.segments:
             return current, transcript
 
-        if current.source.get("transcript_review_enabled") is not False and manual is None:
+        review_enabled = (current.source.get("transcript_review_enabled") is not False
+                          and (current.source.get("transcript_only") is True
+                               or getattr(self.structure, "generate_reviewed_report", False) is not True))
+        if review_enabled and manual is None:
             transcript = clean_transcript(transcript)
         recovered = SubtitleRecovery(transcript, {})
-        review_enabled = current.source.get("transcript_review_enabled") is not False
         if review_enabled and manual is None and media.info.video_codec and self.manuscript_ocr is not None and job_visual_analysis_mode(current) != "vision_only":
             self._phase("subtitle")
             def read_captions():
@@ -482,11 +484,14 @@ class AnalysisPipeline:
                 modules = payload.get("modules", {})
                 completed = len(modules) if isinstance(modules, Mapping) else 0
                 canonical_state = payload.get("canonical")
+                contextual_cleanup = payload.get("transcript_review_method") == "contextual_cleanup"
                 needs_review = isinstance(canonical_state, Mapping) and canonical_state.get("status") in {"needs_review", "failed"}
                 unified_stage[0] = ("正在更新并核对分析报告" if completed and payload.get("protocol_version") == "unified-analysis.v2" else
                     f"正在生成报告，已完成 {completed}/4 个内容部分" if completed else
                     "口播疑义已单独标记，正在分析可靠文字与画面" if needs_review else
                     "正在按原始转写分析（未自动校对）" if isinstance(canonical_state, Mapping) and canonical_state.get("status") == "original" else
+                    "正在分析口播内容与画面" if contextual_cleanup and isinstance(canonical_state, Mapping) and canonical_state.get("status") == "completed" else
+                    "正在按上下文整理口播稿" if contextual_cleanup else
                     "口播已核对，正在分析选题、文案与画面" if canonical_state else "正在逐句核对口播")
                 observe(heartbeat, "model_analysis", completed=completed, total=4)
                 checkpoint_payload = {**base_checkpoint, "unified_progress": dict(payload)}
@@ -730,7 +735,8 @@ class AnalysisPipeline:
                 speech_heartbeat.observe = speech_observe
 
                 interval["speech_start"] = time.monotonic()
-                if (durable_transcript or current.source.get("transcript_review_enabled") is False
+                if (durable_transcript or getattr(self.structure, "generate_reviewed_report", False) is True
+                        or current.source.get("transcript_review_enabled") is False
                         or self.manuscript_ocr is not None
                         or callable(getattr(self.artifacts, "persist_manuscript", None))):
                     current, transcript = self._extract_manuscript(

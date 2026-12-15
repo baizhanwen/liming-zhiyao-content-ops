@@ -15,6 +15,10 @@ from .adapters import StructureOutput
 from .canonical_transcript import _paragraphs
 from .content_analysis import MODULES, load_taxonomy
 from .content_metrics import build_content_metrics
+from .manuscript_cleanup import METHOD as CLEANUP_METHOD
+from .manuscript_cleanup import SYSTEM_PROMPT as CLEANUP_PROMPT
+from .manuscript_cleanup import VERSION as CLEANUP_VERSION
+from .manuscript_cleanup import cleanup_manuscript, create_cleanup_response_model
 from .model_calls import ModelCalls, exception_usage, usage_counts
 from .model_compat import completion_options, single_attempt_retry
 from .unified_analysis import (
@@ -69,6 +73,13 @@ def _system_prompt(task: str) -> str:
     return _CANONICAL_SYSTEM_PROMPT if task in {"canonical_review", "canonical_repair"} else _CONTENT_SYSTEM_PROMPT
 
 
+def _historical_review(existing: Mapping[str, Any], signature: str) -> bool:
+    # An in-flight legacy review (including directed sentence repairs) must
+    # keep its original evidence contract and independently validated modules.
+    return (existing.get("protocol_version") == PIPELINE_VERSION and existing.get("source_signature") == signature
+            and not existing.get("transcript_review_method") and isinstance(existing.get("canonical"), Mapping))
+
+
 def _canonical_diagnostics(records: list[dict[str, Any]], *, reused: bool) -> dict[str, Any]:
     rows = [row for row in records if row["task"] in {"canonical_review", "canonical_repair"}]
     if not rows:
@@ -97,23 +108,32 @@ def analyze_reviewed(analyzer: Any, job: Any, media: Any, transcript: Any, visua
     visual_level = job_visual_sampling_level(job)
     manual = bool(job.source.get("manual_transcript"))
     original_mode = not review_enabled and not manual
-    signature = _hash({"pipeline": PIPELINE_VERSION, "provider": analyzer.provider,
-                       **({"visual_analysis_mode": visual_mode} if visual_mode != "hybrid" else {}),
-                       **({"visual_sampling_level": visual_level} if visual_level is not None else {}),
-                       **({"transcript_review_enabled": False} if not review_enabled else {}),
-                       "model": analyzer.model, "taxonomy": load_taxonomy(),
-                       "media": vars(media.info), "transcript": [vars(row) for row in transcript.segments],
-                       "frames": [{"time": row.timestamp_ms, "text": row.ocr_text,
-                                   "asset": row.asset_id, "roles": row.roles} for row in visuals.keyframes],
-                       "vision": [vars(row) for row in visuals.observations]})
+    source = {
+        "pipeline": PIPELINE_VERSION, "provider": analyzer.provider,
+        **({"visual_analysis_mode": visual_mode} if visual_mode != "hybrid" else {}),
+        **({"visual_sampling_level": visual_level} if visual_level is not None else {}),
+        **({"transcript_review_enabled": False} if not review_enabled else {}),
+        "model": analyzer.model, "taxonomy": load_taxonomy(),
+        "media": vars(media.info), "transcript": [vars(row) for row in transcript.segments],
+        "frames": [{"time": row.timestamp_ms, "text": row.ocr_text,
+                    "asset": row.asset_id, "roles": row.roles} for row in visuals.keyframes],
+        "vision": [vars(row) for row in visuals.observations],
+    }
     existing = job.checkpoint.get("unified_progress", {}) if isinstance(job.checkpoint, Mapping) else {}
     existing = existing if isinstance(existing, Mapping) else {}
+    signature = _hash(source)
+    cleanup = review_enabled and not manual and bool(transcript.segments) and not _historical_review(existing, signature)
+    if cleanup:
+        signature = _hash({**source, "transcript_review_method": CLEANUP_METHOD,
+                           "cleanup_version": CLEANUP_VERSION, "language": transcript.language})
     revalidation_only = _report_revalidation_only(job, existing, signature, PIPELINE_VERSION)
     progress = dict(existing) if existing.get("source_signature") == signature and existing.get("protocol_version") == PIPELINE_VERSION else {
         "version": "unified-progress.v2", "protocol_version": PIPELINE_VERSION,
         "source_signature": signature, "canonical": None, "modules": {},
     }
     progress["modules"] = dict(progress.get("modules")) if isinstance(progress.get("modules"), Mapping) else {}
+    if cleanup:
+        progress["transcript_review_method"] = CLEANUP_METHOD
     requested_targets = job.checkpoint.get("retry_module_keys") if isinstance(job.checkpoint, Mapping) else None
     targets = set(requested_targets) if isinstance(requested_targets, list) and all(
         isinstance(key, str) and key in {"canonical", *MODULES} for key in requested_targets
@@ -166,7 +186,7 @@ def analyze_reviewed(analyzer: Any, job: Any, media: Any, transcript: Any, visua
                 options["extra_body"] = {"thinking": {"type": "disabled"}}
             arguments = {"model": analyzer.model, "response_model": response_model, "max_retries": single_attempt_retry(),
                          "temperature": 0.1, **options, "messages": [
-                {"role": "system", "content": _system_prompt(task)},
+                {"role": "system", "content": CLEANUP_PROMPT if cleanup and task == "canonical_review" else _system_prompt(task)},
                 {"role": "user", "content": json.dumps(request_payload, ensure_ascii=False, separators=(",", ":"))}]}
             raw = None
             error = None
@@ -211,29 +231,40 @@ def analyze_reviewed(analyzer: Any, job: Any, media: Any, transcript: Any, visua
             ) from error
         raise RuntimeError("bounded request did not produce a result")
 
-    # Establish a resumable source signature before a paid request, including a
-    # canonical failure that otherwise has no successful output to checkpoint.
-    checkpoint()
+    scoped_retry = bool(targets and "canonical" not in targets)
+    # Establish the source signature before a paid request. A scoped retry of
+    # an organized report must restore its saved manuscript before any write.
+    if not (cleanup and scoped_retry):
+        checkpoint()
     canonical_started = time.monotonic()
-    canonical_result = (build_original_transcript(transcript, visuals) if original_mode else
-        restore_reviewed_transcript(progress.get("canonical"), transcript, visuals, trusted_manual=manual))
-    if original_mode:
+
+    def canonical_checkpoint(value: Any) -> None:
+        progress["canonical"] = value.to_checkpoint() if hasattr(value, "to_checkpoint") else value
+        checkpoint()
+
+    if cleanup:
+        def organize(payload: dict[str, Any]) -> dict[str, Any]:
+            return invoke("canonical_review", payload, create_cleanup_response_model(), 6_000)
+
+        canonical_result = cleanup_manuscript(transcript, None if scoped_retry else organize, resume=progress.get("canonical"),
+            on_checkpoint=None if scoped_retry else canonical_checkpoint, revalidation_only=revalidation_only or scoped_retry)
+        if canonical_result.diagnostics["restored"]:
+            diagnostics["canonical_review"] = _empty_diagnostics(reused=True)
+    elif original_mode:
+        canonical_result = build_original_transcript(transcript, visuals)
         if revalidation_only and progress.get("canonical") != canonical_result.to_checkpoint():
             raise RuntimeError("保存的原始转写检查点未通过复验，未调用模型。")
-        progress["canonical"] = canonical_result.to_checkpoint()
-        checkpoint()
+        canonical_checkpoint(canonical_result)
+    else:
+        canonical_result = restore_reviewed_transcript(progress.get("canonical"), transcript, visuals, trusted_manual=manual)
     if revalidation_only and canonical_result is None:
         raise RuntimeError("保存的口播检查点未通过复验，未调用模型。")
-    if not original_mode and (canonical_result is None or repair_ids or ("canonical" in targets and canonical_result.status in {"needs_review", "failed"})):
+    if not cleanup and not original_mode and (canonical_result is None or repair_ids or ("canonical" in targets and canonical_result.status in {"needs_review", "failed"})):
         def correct(task: str, payload: dict[str, Any], ceiling: int) -> dict[str, Any]:
             if targets and "canonical" not in targets:
                 raise UnifiedRequestError({**_empty_diagnostics(), "failure_kind": "canonical_failed"})
             model = create_repair_response_model() if task == "canonical_repair" else create_review_response_model()
             return invoke(task, payload, model, ceiling)
-
-        def canonical_checkpoint(value: Any) -> None:
-            progress["canonical"] = value.to_checkpoint() if hasattr(value, "to_checkpoint") else value
-            checkpoint()
 
         canonical_result = build_reviewed_transcript(
             transcript, visuals, correct, max_output_tokens=analyzer.max_output_tokens,
@@ -242,7 +273,7 @@ def analyze_reviewed(analyzer: Any, job: Any, media: Any, transcript: Any, visua
         )
         progress["canonical"] = canonical_result.to_checkpoint()
         checkpoint()
-    else:
+    elif not cleanup:
         diagnostics["canonical_review"] = _empty_diagnostics(
             reused=not original_mode or existing.get("canonical") == canonical_result.to_checkpoint())
     canonical = canonical_result.to_dict()
@@ -264,14 +295,20 @@ def analyze_reviewed(analyzer: Any, job: Any, media: Any, transcript: Any, visua
 
     def classify(module: str, payload: dict[str, Any], ceiling: int) -> dict[str, Any]:
         task = "content_classification:" + module
-        if targets and "canonical" not in targets and module != "synthesis" and module not in targets:
+        if scoped_retry and module != "synthesis" and module not in targets:
             diagnostics[task] = _empty_diagnostics()
             raise DeferredModuleError("not_requested")
         return invoke(task, payload, create_compact_response_model(module, dimension_count=len(payload["d"]), evidence_reference_limit=24), ceiling)
 
     def module_completed(module: str, value: dict[str, Any]) -> None:
         with lock:
-            progress["modules"][module] = value
+            if value["status"] == "partial":
+                partial = progress.get("partial_modules")
+                progress["partial_modules"] = {**(partial if isinstance(partial, Mapping) else {}), module: value}
+            else:
+                progress["modules"][module] = value
+                if isinstance(progress.get("partial_modules"), dict):
+                    progress["partial_modules"].pop(module, None)
             if isinstance(progress.get("failed_modules"), dict):
                 progress["failed_modules"].pop(module, None)
             checkpoint()
@@ -288,8 +325,10 @@ def analyze_reviewed(analyzer: Any, job: Any, media: Any, transcript: Any, visua
         metrics=build_content_metrics(media, transcript, visuals),
         transcript_basis="original" if original_mode else "canonical", transcript_review_enabled=review_enabled,
         transcript_source="manual" if job.source.get("manual_transcript") else "asr",
-        max_workers=2, on_module_checkpoint=module_completed, on_module_failure=module_failed,
-        resume_modules=progress.get("modules"), resume_failures=progress.get("failed_modules"), retry_module_keys=tuple(targets),
+        max_workers=2, on_module_checkpoint=module_completed, on_partial_module_checkpoint=module_completed,
+        on_module_failure=module_failed, resume_modules=progress.get("modules"),
+        resume_partial_modules=progress.get("partial_modules"), resume_failures=progress.get("failed_modules"),
+        retry_module_keys=tuple(targets),
         # An unchanged source does not imply unchanged synthesis inputs: newly
         # completed classifications must refresh their dependent conclusion.
         allow_revalidated_synthesis_cache=False,
@@ -306,13 +345,17 @@ def analyze_reviewed(analyzer: Any, job: Any, media: Any, transcript: Any, visua
                      "title": FINDING_TITLES.get(row.get("section"), MODULE_TITLES[module]),
                      "text": row["text"], "evidence_ids": row["evidence_ids"]}
                     for index, row in enumerate(findings_by_module.get(module, []), 1)]
-        diag = diagnostics.get("content_classification:" + module, _empty_diagnostics(
-            reused=module in bundle.get("module_results", {}) and (module in existing.get("modules", {}) or module in existing.get("failed_modules", {}))))
+        reused_partial = module in bundle["reused_partial_modules"]
+        reused_full = module in bundle["module_results"] and (module in existing.get("modules", {}) or module in existing.get("failed_modules", {}))
+        diag = diagnostics.get("content_classification:" + module, _empty_diagnostics(reused=reused_full))
+        if reused_partial:
+            diag = {**diag, "reused": True}
         if bundle.get("local_recovery", {}).get(module):
             diag = {**diag, "local_recovery": bundle["local_recovery"][module]}
         status = state["status"]
         if status == "failed" and diag["failure_kind"] is None and state.get("reason") != "not_requested":
-            diag = {**diag, "failure_kind": "evidence_invalid" if state.get("reason") == "upstream_module_failed" else "schema_invalid"}
+            failure_kind = {"upstream_module_failed": "evidence_invalid", "input_budget_exceeded": "input_budget"}
+            diag = {**diag, "failure_kind": failure_kind.get(state.get("reason"), "schema_invalid")}
         if status == "completed" and not findings:
             status = "failed"
             state.update(status=status, reason="evidence_invalid",
@@ -360,12 +403,17 @@ def analyze_reviewed(analyzer: Any, job: Any, media: Any, transcript: Any, visua
     audit = {"status": "passed" if complete else "review", "label": "分析已完成，使用未自动校对的原始转写" if complete and original_mode else "分析完成，口播待核对" if complete and canonical["status"] == "needs_review" else "分析已完成" if complete else "部分结果可用",
              "score": None, "acceptance_passed": complete, "requires_review": not complete or canonical["status"] in {"needs_review", "failed"},
              "completion_status": "complete" if complete else "partial", "checks": [], "issues": issues}
+    if cleanup:
+        document["methodology"]["transcript_review_method"] = CLEANUP_METHOD
+        document["outcome"]["manuscript"] = "organized"
     report = {**compatibility, "spoken_script_set": script_set, "content_analysis": content,
               "unified_report": document, "analysis_meta": {
                   "contract_version": "analysis.v12", "analysis_profile": profile,
                   "visual_analysis_mode": visual_mode,
                   "visual_sampling_level": visual_level,
                   "transcript_review_enabled": review_enabled, "transcript_source_kind": "manual" if manual else "asr",
+                  **({"transcript_review_method": CLEANUP_METHOD,
+                      "transcript_cleanup_fallback_segments": canonical_result.diagnostics["fallback_segments"]} if cleanup else {}),
                   "generation_strategy": "unified_modules", "quality_audit": audit,
                   "analysis_passes": len(records), "model_requests": records,
                   "actual_input_tokens": counts["input_tokens"], "actual_output_tokens": counts["output_tokens"],
