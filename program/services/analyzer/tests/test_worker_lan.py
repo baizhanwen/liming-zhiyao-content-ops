@@ -36,6 +36,31 @@ class LanWorkerTests(unittest.TestCase):
         self.assertEqual(client.claims, 2)
         self.assertEqual(client.failures, [])
 
+    def test_rejected_report_releases_its_lease_but_concurrent_changes_are_never_failed(self):
+        rejected = [
+            (400, "INVALID_TRANSCRIPT_RESULT"), (400, "INVALID_ANALYSIS_COLLECTION_MODE"),
+            (400, "INVALID_ANALYSIS_EXECUTION_MODE"), (409, "JOB_RESULT_TYPE_MISMATCH"),
+            (409, "VISUAL_ANALYSIS_MODE_MISMATCH"), (409, "VISUAL_SAMPLING_LEVEL_MISMATCH"),
+            (409, "TRANSCRIPT_REVIEW_MODE_MISMATCH"),
+        ]
+        stale = [(409, "LEASE_NOT_OWNED"), (409, "JOB_VERSION_CONFLICT"), (409, "JOB_STATE_CHANGED"),
+                 (409, "INVALID_STATUS_TRANSITION"), (404, "JOB_NOT_FOUND")]
+        for status, code in rejected + stale:
+            with self.subTest(code=code):
+                client = Client()
+                error = AnalyzerApiError(status, code, "untrusted response text")
+                with patch.object(client, "complete", side_effect=error) as complete:
+                    self.assertTrue(process_once(client, lambda *_: AnalysisResult("analysis.v12", {})))
+                complete.assert_called_once()
+                if (status, code) in stale:
+                    self.assertEqual(client.failures, [])
+                    continue
+                self.assertEqual(len(client.failures), 1)
+                job, result_key, failure_code, message, *_ = client.failures[0]
+                self.assertEqual((job, result_key), complete.call_args.args[:2])
+                self.assertEqual(failure_code, code)
+                self.assertNotIn("untrusted response text", message)
+
     def test_completion_response_loss_retries_same_result_without_running_model_again(self):
         class DisconnectedClient(Client):
             def complete(self, *args):

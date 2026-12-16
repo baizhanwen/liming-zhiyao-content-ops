@@ -669,6 +669,9 @@ try {
     writeFileSync(path.join(runDir, "backup-recovery.json"), JSON.stringify({ passed: true, synthetic: true, installation, tables: before, login: true, mediaSha256: uploadFixture.hash, mediaUnauthorizedStatus: 403, lifecycleAfterRestore: true, config: "No business configuration or API keys loaded; private configuration recovery requires separate administrator steps." }, null, 2));
   });
   if (process.env.LAN_TEST_PYTHON) await scenario("5 人各 10 条：隔离处理进程经历卡死、崩溃、取消、断网和丢失响应后完成队列", async () => {
+    // Long database checks can outlive the simulated analyzer's presence.
+    // Start the burst with a real, idle poll, just like the running dispatcher.
+    expect(await claim("runtime-python-ready"), 204);
     const submissions = await Promise.all(users.slice(0, 5).flatMap(user => Array.from({ length: 10 }, () => submit(user))));
     const jobs = submissions.map(response => expect(response, 202).job.id);
     assert.equal(new Set(jobs).size, 50);

@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 from liming_analyzer.api_client import AnalysisResult, AnalyzerApiClient, _urllib_transport
 from liming_analyzer.process_runtime import IsolatedProcessor, ProcessingLimits
 from liming_analyzer.source_errors import SourceDownloadError
+from liming_analyzer.visual_mode import job_visual_analysis_mode
+from liming_analyzer.visual_sampling import job_visual_sampling_level
 from liming_analyzer.worker import run_forever
 
 
@@ -34,7 +36,14 @@ def fixture_factory(_settings, _client, _monitor, *, jobs):
         if job.id == jobs[6]:
             while True:
                 time.sleep(1)
-        return AnalysisResult(schema_version="analysis.v7", confidence=90, report={"fixture": True, "analysis_meta": {"quality_audit": {"status": "passed", "acceptance_passed": True, "completion_status": "complete"}}})
+        mode = job_visual_analysis_mode(job)
+        if job.id == jobs[8]:
+            mode = "hybrid" if mode == "vision_only" else "vision_only"
+        return AnalysisResult(schema_version="analysis.v7", confidence=90, report={"fixture": True, "analysis_meta": {
+            "visual_analysis_mode": mode,
+            "visual_sampling_level": job_visual_sampling_level(job),
+            "quality_audit": {"status": "passed", "acceptance_passed": True, "completion_status": "complete"},
+        }})
     return processor
 
 
@@ -69,7 +78,9 @@ def main() -> None:
         if route.endswith(f"/{jobs[7]}/heartbeat") and status == 200 and not dropped_heartbeat:
             dropped_heartbeat = True
             raise ConnectionResetError("injected lost heartbeat acknowledgement")
-        if route.endswith("/complete"):
+        if route.endswith(f"/{jobs[8]}/complete"):
+            assert status == 409, "Mismatched visual mode must not be accepted"
+        elif route.endswith("/complete"):
             completed_keys.append(json.loads(body)["resultKey"])
             if status == 200 and not dropped_completion:
                 dropped_completion = True
@@ -97,7 +108,8 @@ def main() -> None:
                     assert elapsed < 10, "fault did not release local resources within ten seconds"
         run_forever(client, processor, idle_seconds=0.01, stop=stopped)
     assert set(processed) == expected_jobs and len(processed) == 50, "Missing or duplicate processing"
-    assert len(completed_keys) == 45 and len(set(completed_keys)) == 44, "Lost ACK must reuse the same result key"
+    failures[jobs[8]] = "VISUAL_ANALYSIS_MODE_MISMATCH"
+    assert len(completed_keys) == 44 and len(set(completed_keys)) == 43, "Lost ACK must reuse the same result key"
     assert dropped_claim and dropped_completion and dropped_heartbeat and dropped_control and cancelled
     print(json.dumps({"processed": processed, "requests": records, "failures": failures, "recoveryTimes": recovery_times, "lostAckRecovered": True, "lostHeartbeatRecovered": True, "claimDisconnectRecovered": True, "cancelledJobId": jobs[4]}))
 

@@ -20,6 +20,20 @@ class ProcessingFailure(RuntimeError):
         self.code = code
 
 
+# These rejection codes leave the current lease intact. Ordinary 409 conflicts
+# can mean another worker already owns the job and must never trigger a write.
+_REJECTED_RESULTS = {
+    (400, "INVALID_ANALYSIS_RESULT"): "分析报告格式无效或体积超限，结果未能保存。",
+    (400, "INVALID_TRANSCRIPT_RESULT"): "口播稿或分段不完整，结果未能保存。",
+    (400, "INVALID_ANALYSIS_COLLECTION_MODE"): "报告的采集方式无效，请核对分析服务版本。",
+    (400, "INVALID_ANALYSIS_EXECUTION_MODE"): "报告的执行方式无效，请核对分析服务版本。",
+    (409, "JOB_RESULT_TYPE_MISMATCH"): "分析结果类型与任务不符，请核对分析服务版本。",
+    (409, "VISUAL_ANALYSIS_MODE_MISMATCH"): "报告与所选画面分析模式不符，请核对分析服务版本。",
+    (409, "VISUAL_SAMPLING_LEVEL_MISMATCH"): "报告与所选画面采样档位不符，请核对分析服务版本。",
+    (409, "TRANSCRIPT_REVIEW_MODE_MISMATCH"): "报告与所选口播采用方式不符，请核对分析服务版本。",
+}
+
+
 def _is_transient_api_error(error: AnalyzerApiError) -> bool:
     if error.code in {"STORAGE_QUOTA_EXCEEDED", "ANALYSIS_QUOTA_EXCEEDED", "CAPACITY_UNAVAILABLE", "INVALID_MEDIA_SIZE"}:
         return False
@@ -141,13 +155,14 @@ def _process_claimed(client: AnalyzerApiClient, processor: Processor, job: Claim
             logger.info("Analysis result accepted: job=%s", job.id)
             break
         except AnalyzerApiError as error:
+            message = _REJECTED_RESULTS.get((error.status, error.code))
+            if message:
+                # The failure endpoint rechecks ownership and version, preserves
+                # the checkpoint, and frees the slot without waiting for expiry.
+                _deliver_failure(client, current, result_key, error.code, message)
+                return True
             if error.status == 409 or (error.status == 404 and error.code == "JOB_NOT_FOUND"):
                 logger.info("Job %s changed before completion; continuing the queue (%s).", job.id, error.code)
-                return True
-            if error.status == 400 and error.code == "INVALID_ANALYSIS_RESULT":
-                # The completion endpoint rejected this payload before writing.
-                # The failure endpoint releases its lease and keeps the checkpoint.
-                _deliver_failure(client, current, result_key, error.code, "分析报告格式无效或体积超限，结果未能保存。")
                 return True
             if not _is_transient_api_error(error) or attempt == 2:
                 raise
