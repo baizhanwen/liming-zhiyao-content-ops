@@ -192,25 +192,22 @@ class IsolatedProcessor:
                 self.tree.attach(self.process.pid)
             else:
                 deadline = time.monotonic() + 15
-                while not self.connection.poll(0.2):
+                while (message := self._receive(0.2, starting=True)) is None:
                     self.client.check_control(job)
                     if not self.process.is_alive() or time.monotonic() >= deadline:
                         raise ProcessingFailure("ANALYZER_PROCESS_START_FAILED", "分析处理进程未能建立隔离执行环境。")
-                try:
-                    kind, prepared = self.connection.recv()
-                except (EOFError, OSError) as error:
-                    raise ProcessingFailure("ANALYZER_PROCESS_START_FAILED", "分析处理进程未能建立隔离执行环境。") from error
+                kind, prepared = message
                 if kind != "prepared":
                     raise ProcessingFailure("ANALYZER_PROCESS_START_FAILED", "分析处理进程未能建立隔离执行环境。")
                 self.tree.attach(self.process.pid, prepared)
             self._child_attached = True
             self._send("attached")
             deadline = time.monotonic() + 15
-            while not self.connection.poll(0.2):
+            while (message := self._receive(0.2, starting=True)) is None:
                 self.client.check_control(job)
                 if time.monotonic() >= deadline:
                     raise ProcessingFailure("ANALYZER_PROCESS_START_FAILED", "分析处理进程未能启动，请查看主机运行状态。")
-            if self.connection.recv()[0] != "ready":
+            if message[0] != "ready":
                 raise ProcessingFailure("ANALYZER_PROCESS_START_FAILED", "分析处理进程未能启动，请查看主机运行状态。")
             # A ready child owns the processing mutex, so older marked
             # workspaces belong to exited children. Cleanup cannot delay the
@@ -274,6 +271,16 @@ class IsolatedProcessor:
             self.connection.send(value)
         except (EOFError, OSError) as error:
             raise ProcessingFailure("ANALYZER_PROCESS_CRASHED", "分析处理进程通信中断，已释放资源，后续任务将继续。") from error
+
+    def _receive(self, timeout, *, starting=False):
+        # On Windows a child exiting between heartbeats can close the pipe
+        # during poll() itself, before recv() gets a chance to report EOF.
+        try:
+            return self.connection.recv() if self.connection.poll(timeout) else None
+        except (EOFError, OSError) as error:
+            if starting:
+                raise ProcessingFailure("ANALYZER_PROCESS_START_FAILED", "分析处理进程启动时通信中断。") from error
+            raise ProcessingFailure("ANALYZER_PROCESS_CRASHED", "分析处理进程异常退出，已释放资源，后续任务将继续。") from error
 
     def __call__(self, job, heartbeat):
         # Check only between jobs. A running task keeps its existing processor
@@ -398,11 +405,9 @@ class IsolatedProcessor:
                     # treating that expected EOF as a new processing failure.
                     time.sleep(min(0.05, self.limits.poll))
                     continue
-                if self.connection.poll(min(0.2, self.limits.poll)):
-                    try:
-                        kind, value = self.connection.recv()
-                    except (EOFError, OSError) as error:
-                        raise ProcessingFailure("ANALYZER_PROCESS_CRASHED", "分析处理进程异常退出，已释放资源，后续任务将继续。") from error
+                message = self._receive(min(0.2, self.limits.poll))
+                if message is not None:
+                    kind, value = message
                     if kind == "heartbeat":
                         if not isinstance(value, (tuple, list)) or len(value) not in {3, 4}:
                             raise ProcessingFailure("ANALYZER_PROCESS_CRASHED", "分析处理进程返回无效状态，已释放资源。")

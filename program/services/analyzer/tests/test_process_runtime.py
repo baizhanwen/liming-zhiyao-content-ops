@@ -219,6 +219,15 @@ class ProcessRuntimeTests(unittest.TestCase):
         self.assertTrue(self.processor.resources_released)
         self.assertEqual(self.run_job("recovered").report["completed"], 1)
 
+    def test_broken_pipe_during_poll_releases_resources_and_recovers(self):
+        self.run_job("ok")
+        with patch.object(self.processor.connection, "poll", side_effect=OSError(109, "pipe ended")):
+            with self.assertRaises(ProcessingFailure) as caught:
+                self.run_job("next")
+        self.assertEqual(caught.exception.code, "ANALYZER_PROCESS_CRASHED")
+        self.assertTrue(self.processor.resources_released)
+        self.assertEqual(self.run_job("recovered").report["completed"], 1)
+
     def test_broken_pipe_on_heartbeat_ack_is_classified_as_process_crash(self):
         self.run_job("ok")
         send = self.processor.connection.send
