@@ -11,7 +11,7 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from .api_client import AnalyzerApiError
@@ -46,10 +46,10 @@ def _confirmed_control_lease(value: Mapping, job, now: float) -> float | None:
     if not isinstance(raw, str):
         return None
     try:
-        expires = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        expires = datetime.fromisoformat(raw)
         if expires.tzinfo is None:
             return None
-        remaining = (expires - datetime.now(timezone.utc)).total_seconds()
+        remaining = (expires - datetime.now(UTC)).total_seconds()
     except (ValueError, OverflowError):
         return None
     return now + remaining if remaining > _CONTROL_LEASE_MARGIN_SECONDS else None
@@ -216,20 +216,25 @@ class IsolatedProcessor:
             # workspaces belong to exited children. Cleanup cannot delay the
             # cancellation watchdog.
             orphan_candidates = tuple(candidate for candidate in temporary_root.glob("processor-*") if candidate != self.workspace)
-            threading.Thread(target=self._clean_orphans, args=(orphan_candidates,), daemon=True, name="analyzer-workspace-cleanup").start()
+            threading.Thread(target=self.clean_orphans, args=(orphan_candidates,), daemon=True, name="analyzer-workspace-cleanup").start()
         except BaseException:
             self.close()
             raise
 
-    def _clean_orphans(self, candidates):
-        expected_parent = (self.root / ".local" / "analyzer-work").resolve()
+    def clean_orphans(self, candidates):
+        expected_parent = self.root / ".local" / "analyzer-work"
+        if expected_parent.resolve() != expected_parent:
+            return
         for candidate in candidates:
-            if candidate == self.workspace or candidate.resolve().parent != expected_parent:
-                continue
             try:
-                if (candidate / ".analyzer-owned").read_text(encoding="ascii") == "v1":
+                marker = candidate / ".analyzer-owned"
+                if (candidate == self.workspace or not candidate.name.startswith("processor-") or
+                        candidate.is_symlink() or candidate.resolve().parent != expected_parent or
+                        marker.is_symlink() or not marker.is_file() or marker.stat().st_size != 2):
+                    continue
+                if marker.read_bytes() == b"v1":
                     shutil.rmtree(candidate, ignore_errors=True)
-            except OSError:
+            except (OSError, RuntimeError):
                 continue
 
     def close(self):
@@ -436,18 +441,14 @@ class IsolatedProcessor:
                                         value, branch_elapsed[value])
                     elif kind in {"result", "result_retire"} and branch_started:
                         raise ProcessingFailure("ANALYZER_PROCESS_CRASHED", "分析处理分支尚未退出，已回收处理进程；可从已有检查点重试。")
-                    elif kind == "result":
-                        if control_recovery_deadline is not None:
-                            pending_result = (kind, value)
-                            logger.info("Analyzer result awaits ownership confirmation: source=control")
-                        else:
-                            return deliver_result(kind, value)
-                    elif kind == "result_retire":
-                        if control_recovery_deadline is not None:
-                            pending_result = (kind, value)
-                            logger.info("Analyzer result awaits ownership confirmation: source=control")
-                        else:
-                            return deliver_result(kind, value)
+                    elif kind in {"result", "result_retire"}:
+                        # The child may finish between polls, or while a busy
+                        # host delays our pipe read. Confirm ownership once more
+                        # before handing off its result, without extending the
+                        # existing recovery deadline or rerunning the child.
+                        pending_result = (kind, value)
+                        if control_recovery_deadline is None:
+                            next_control = 0
                     elif kind == "failure":
                         raise ProcessingFailure(*value)
                 elif not self.process.is_alive() and pending_result is None:

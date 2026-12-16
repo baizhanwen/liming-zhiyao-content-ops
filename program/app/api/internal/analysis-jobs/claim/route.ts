@@ -1,8 +1,9 @@
 import { LEASED_ANALYSIS_STATUSES_SQL } from "../../../../../lib/analysis-jobs";
 import { manualArchiveJobSql } from "../../../../../lib/analysis-media";
+import { subtitleInspectionArchiveJoin } from "../../../../../lib/subtitle-inspection";
 import { getD1 } from "../../../../../db/runtime";
 import { apiError, errorResponse } from "../../../../../lib/api-response";
-import { normalizeLeaseSeconds, normalizeWorkerId, requireAnalyzerService } from "../../../../../lib/service-auth";
+import { analysisSlots, normalizeLeaseSeconds, normalizeWorkerId, requireAnalyzerService } from "../../../../../lib/service-auth";
 import { parseAnalyzerBrowserAuth, type WorkerJobRow } from "../../../../../lib/analysis-worker";
 
 type ClaimedJob = WorkerJobRow & { source_type: "url" | "upload"; source_ref: string; idempotency_key: string; input_transcript_id: string | null; analysis_profile: "max" | "economy" | "standard" | "deep"; transcript_review_enabled: number; visual_analysis_mode: "hybrid" | "vision_only"; visual_sampling_level: "quick" | "balanced" | "detailed" | null; execution_mode: "serial" | "controlled_parallel"; collection_mode: "anonymous" | "cookie"; checkpoint_stage: string | null; checkpoint_json: string | null; checkpoint_updated_at: string | null; resume_count: number };
@@ -45,10 +46,19 @@ export async function POST(request: Request) {
       WHERE id = (
         SELECT j.id FROM analysis_jobs j
         INNER JOIN videos v ON v.id = j.video_id AND v.organization_id = j.organization_id AND v.project_id = j.project_id AND v.deleted_at IS NULL
-        WHERE j.video_id IS NOT NULL AND NOT EXISTS (
-          SELECT 1 FROM analysis_jobs running WHERE running.lease_owner IS NOT NULL AND running.lease_expires_at > ?
+        WHERE j.video_id IS NOT NULL AND (
+          SELECT count(*) FROM analysis_jobs running WHERE running.lease_owner IS NOT NULL AND running.lease_expires_at > ?
+        ) < ? AND NOT EXISTS (
+          SELECT 1 FROM analysis_jobs busy WHERE busy.lease_owner IS NOT NULL AND busy.lease_expires_at > ?
+            AND (busy.lease_owner = ? OR busy.video_id = j.video_id)
         ) AND NOT EXISTS (
           SELECT 1 FROM subtitle_inspections active WHERE active.status='running' AND active.lease_expires_at > ?
+        ) AND (
+          NOT EXISTS (SELECT 1 FROM analysis_jobs a WHERE a.lease_owner IS NOT NULL AND a.lease_expires_at > ?)
+          OR NOT EXISTS (
+            SELECT 1 FROM subtitle_inspections q ${subtitleInspectionArchiveJoin}
+            WHERE q.expires_at > ? AND q.attempts < 2 AND (q.status='queued' OR (q.status='running' AND q.lease_expires_at <= ?))
+          )
         ) AND (
           j.status = 'pending' OR
           (j.status IN (${LEASED_ANALYSIS_STATUSES_SQL}) AND j.lease_expires_at IS NOT NULL AND j.lease_expires_at <= ?)
@@ -58,7 +68,8 @@ export async function POST(request: Request) {
       )
       RETURNING id, organization_id, project_id, video_id, input_transcript_id, source_type, source_ref, idempotency_key, analysis_profile, status, progress, current_stage,
         lease_owner, lease_expires_at, attempt_count, version, result_key, checkpoint_stage, checkpoint_json, checkpoint_updated_at, resume_count, transcript_review_enabled, visual_analysis_mode, visual_sampling_level, execution_mode, collection_mode
-    `).bind(workerId, leaseExpiresAt, nowIso, nowIso, nowIso, nowIso, actor, nowIso, nowIso, nowIso, nowIso).first<ClaimedJob>();
+    `).bind(workerId, leaseExpiresAt, nowIso, nowIso, nowIso, nowIso, actor, nowIso,
+      nowIso, analysisSlots(), nowIso, workerId, nowIso, nowIso, nowIso, nowIso, nowIso).first<ClaimedJob>();
     if (!job) return new Response(null, { status: 204 });
 
     const source = await db.prepare(`

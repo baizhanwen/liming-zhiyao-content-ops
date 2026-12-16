@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-import json
 import io
+import json
 import math
+import os
 import re
 import subprocess
 from collections.abc import Callable, Sequence
-from pathlib import Path
 from dataclasses import dataclass
+from pathlib import Path
 
 from .adapters import Keyframe, MediaInfo, NormalizedMedia
 
@@ -39,6 +40,10 @@ class FfmpegMediaProcessor:
         self._video_packet_endpoints: dict[str, float] = {}
 
     def _execute(self, command: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        if command[0] == self.ffmpeg and "-i" in command and os.environ.get("ANALYZER_CPU_THREADS") == "1":
+            # Limit the decoder as well as FFmpeg's filter pool on a shared host.
+            source = command.index("-i")
+            command = [*command[:source], "-threads", "1", "-filter_threads", "1", *command[source:]]
         try:
             result = self._runner(
                 list(command),

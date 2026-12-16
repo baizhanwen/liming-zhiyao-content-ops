@@ -8,7 +8,7 @@ from collections.abc import Callable
 
 from .api_client import AnalysisResult, AnalyzerApiClient, AnalyzerApiError, ClaimedJob, Processor
 from .ffmpeg import FrameExtractionError, MediaProcessingError
-from .source_errors import SourceDownloadError
+from .source_errors import CheckpointSourceChanged, SourceDownloadError
 from .task_progress import ProgressObservations
 
 logger = logging.getLogger(__name__)
@@ -27,6 +27,8 @@ def _is_transient_api_error(error: AnalyzerApiError) -> bool:
 
 
 def classify_worker_error(error: Exception) -> tuple[str, str]:
+    if isinstance(error, CheckpointSourceChanged):
+        return "CHECKPOINT_SOURCE_CHANGED", str(error)
     if isinstance(error, AnalyzerApiError) and error.code in {
         "STORAGE_QUOTA_EXCEEDED", "ANALYSIS_QUOTA_EXCEEDED", "CAPACITY_UNAVAILABLE", "INVALID_MEDIA_SIZE",
         "MEDIA_UPLOAD_STATUS_UNKNOWN", "MEDIA_UPLOAD_CLEANUP_PENDING",
@@ -74,6 +76,10 @@ def process_once(client: AnalyzerApiClient, processor: Processor) -> bool:
     job = client.claim()
     if job is None:
         return False
+    return process_claimed(client, processor, job)
+
+
+def process_claimed(client: AnalyzerApiClient, processor: Processor, job: ClaimedJob) -> bool:
     try:
         return _process_claimed(client, processor, job)
     finally:

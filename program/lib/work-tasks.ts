@@ -73,57 +73,65 @@ function taskVisibilitySql(isAdmin: boolean) {
 
 function workTaskProgressSql(isAdmin: boolean, byId: boolean) {
   return `
+    WITH visible AS MATERIALIZED (
     SELECT task.id, task.organization_id, task.project_id, project.name AS project_name,
       task.assignee_user_id, COALESCE(NULLIF(user.display_name, ''), user.email) AS assignee_name,
       task.task_type, task.title, task.description, task.target_count, task.priority,
       task.progress_mode, task.progress_percent, task.progress_note, task.next_step, task.blocker, task.delivery_url, task.delivery_requirements, task.revision,
       task.status AS stored_status, task.starts_at, task.due_at, task.created_by, task.created_at, task.updated_at,
-      task.completed_count,
-      CASE WHEN task.progress_mode = 'manual' AND task.project_id IS NULL THEN NULL
-        WHEN task.status = 'cancelled' AND task.task_type <> 'custom' THEN '[]'
-        ELSE CASE task.task_type
-        WHEN 'video_analysis' THEN (
-          SELECT json_group_array(json_array(job.id, job.created_at)) FROM analysis_jobs job
-          WHERE job.organization_id = task.organization_id AND job.created_by = task.assignee_user_id
-            AND (task.project_id IS NULL OR job.project_id = task.project_id)
-            AND job.created_at >= task.starts_at AND job.created_at <= task.due_at AND job.status = 'completed'
-            AND ${analysisWorkKindSql("job")} = 'analysis'
-        )
-        WHEN 'topic' THEN (
-          SELECT json_group_array(json_array(topic.id, topic.created_at)) FROM topic_ideas topic
-          WHERE topic.organization_id = task.organization_id AND topic.created_by = task.assignee_user_id
-            AND (task.project_id IS NULL OR topic.project_id = task.project_id)
-            AND topic.created_at >= task.starts_at AND topic.created_at <= task.due_at AND topic.deleted_at IS NULL
-        )
-        WHEN 'content' THEN (
-          SELECT json_group_array(json_array(content.id, content.created_at)) FROM content_items content
-          WHERE content.organization_id = task.organization_id AND content.created_by = task.assignee_user_id
-            AND (task.project_id IS NULL OR content.project_id = task.project_id)
-            AND content.created_at >= task.starts_at AND content.created_at <= task.due_at AND content.deleted_at IS NULL
-        )
-        WHEN 'review' THEN (
-          SELECT json_group_array(json_array(review.id, review.decided_at)) FROM content_reviews review
-          WHERE review.organization_id = task.organization_id AND review.decided_by = task.assignee_user_id
-            AND (task.project_id IS NULL OR review.project_id = task.project_id)
-            AND review.decided_at >= task.starts_at AND review.decided_at <= task.due_at
-            AND review.decision IN ('approved','changes_requested')
-        )
-        WHEN 'publish' THEN (
-          SELECT json_group_array(json_array(publication.id, COALESCE(publication.published_at, publication.updated_at))) FROM publication_records publication
-          WHERE publication.organization_id = task.organization_id AND publication.updated_by = task.assignee_user_id
-            AND (task.project_id IS NULL OR publication.project_id = task.project_id)
-            AND COALESCE(publication.published_at, publication.updated_at) >= task.starts_at
-            AND COALESCE(publication.published_at, publication.updated_at) <= task.due_at AND publication.status = 'published'
-        )
-        ELSE NULL
-      END END AS deliveries
+      task.completed_count
     FROM work_tasks task
     INNER JOIN users user ON user.id = task.assignee_user_id
     LEFT JOIN projects project ON project.id = task.project_id AND project.organization_id = task.organization_id
     WHERE ${taskVisibilitySql(isAdmin)}${byId ? ` AND (task.assignee_user_id, task.task_type) = (
       SELECT target.assignee_user_id, target.task_type FROM work_tasks target
       WHERE target.organization_id = task.organization_id AND target.id = ?)` : ""}
-    ORDER BY task.due_at, task.created_at, task.id
+    ), scopes AS (
+      SELECT MIN(id) AS anchor, organization_id, assignee_user_id, task_type, project_id,
+             MIN(starts_at) AS starts_at, MAX(due_at) AS due_at
+      FROM visible
+      WHERE stored_status <> 'cancelled' AND task_type <> 'custom'
+        AND (progress_mode <> 'manual' OR project_id IS NOT NULL)
+      GROUP BY organization_id, assignee_user_id, task_type, project_id
+    )
+    SELECT visible.*, CASE task.task_type
+        WHEN 'video_analysis' THEN (
+          SELECT json_group_array(json_array(job.id, job.created_at, job.project_id)) FROM analysis_jobs job
+          WHERE job.organization_id = task.organization_id AND job.created_by = task.assignee_user_id
+            AND (task.project_id IS NULL OR job.project_id = task.project_id)
+            AND job.created_at >= task.starts_at AND job.created_at <= task.due_at AND job.status = 'completed'
+            AND ${analysisWorkKindSql("job")} = 'analysis'
+        )
+        WHEN 'topic' THEN (
+          SELECT json_group_array(json_array(topic.id, topic.created_at, topic.project_id)) FROM topic_ideas topic
+          WHERE topic.organization_id = task.organization_id AND topic.created_by = task.assignee_user_id
+            AND (task.project_id IS NULL OR topic.project_id = task.project_id)
+            AND topic.created_at >= task.starts_at AND topic.created_at <= task.due_at AND topic.deleted_at IS NULL
+        )
+        WHEN 'content' THEN (
+          SELECT json_group_array(json_array(content.id, content.created_at, content.project_id)) FROM content_items content
+          WHERE content.organization_id = task.organization_id AND content.created_by = task.assignee_user_id
+            AND (task.project_id IS NULL OR content.project_id = task.project_id)
+            AND content.created_at >= task.starts_at AND content.created_at <= task.due_at AND content.deleted_at IS NULL
+        )
+        WHEN 'review' THEN (
+          SELECT json_group_array(json_array(review.id, review.decided_at, review.project_id)) FROM content_reviews review
+          WHERE review.organization_id = task.organization_id AND review.decided_by = task.assignee_user_id
+            AND (task.project_id IS NULL OR review.project_id = task.project_id)
+            AND review.decided_at >= task.starts_at AND review.decided_at <= task.due_at
+            AND review.decision IN ('approved','changes_requested')
+        )
+        WHEN 'publish' THEN (
+          SELECT json_group_array(json_array(publication.id, COALESCE(publication.published_at, publication.updated_at), publication.project_id)) FROM publication_records publication
+          WHERE publication.organization_id = task.organization_id AND publication.updated_by = task.assignee_user_id
+            AND (task.project_id IS NULL OR publication.project_id = task.project_id)
+            AND COALESCE(publication.published_at, publication.updated_at) >= task.starts_at
+            AND COALESCE(publication.published_at, publication.updated_at) <= task.due_at AND publication.status = 'published'
+        )
+        ELSE NULL
+      END AS deliveries
+    FROM visible LEFT JOIN scopes task ON task.anchor = visible.id
+    ORDER BY visible.due_at, visible.created_at, visible.id
   `;
 }
 
@@ -131,23 +139,33 @@ function workTaskProgressSql(isAdmin: boolean, byId: boolean) {
 // Fill the earliest due eligible assignment first. Stable creation/id order breaks
 // ties. Once all targets are met, keep showing extra work on just one assignment.
 function allocateDeliveries(rows: WorkTaskQueryRow[]) {
-  const events = new Map<string, { at: string; candidates: TaskRecord[] }>();
+  // Query the event window once per visible scope. Project and organization
+  // assignments can overlap. Both must compete for the exact same event.
+  const groups = new Map<string, TaskRecord[]>();
+  const events = new Map<string, { at: string; project: string; candidates: TaskRecord[] }>();
   const tasks = rows.map(({ deliveries, ...task }) => {
-    if (deliveries === null) return task; // custom or company-wide manual task
+    if (task.task_type === "custom" || (task.progress_mode === "manual" && task.project_id === null)) return task;
     task.completed_count = 0;
-    for (const [id, at] of JSON.parse(deliveries) as [string, string][]) {
-      if (task.progress_mode === "manual" && task.stored_status === "completed" && at > task.updated_at) continue;
-      const key = task.task_type + ":" + id;
-      const event = events.get(key);
-      if (event) event.candidates.push(task);
-      else events.set(key, { at, candidates: [task] });
+    if (task.stored_status === "cancelled") return task;
+    const group = task.task_type + ":" + task.assignee_user_id;
+    const candidates = groups.get(group) ?? [];
+    candidates.push(task);
+    groups.set(group, candidates);
+    if (deliveries) for (const [id, at, project] of JSON.parse(deliveries) as [string, string, string][]) {
+      events.set(task.task_type + ":" + id, { at, project, candidates });
     }
     return task;
   });
   const ordered = [...events.entries()].sort(([a, left], [b, right]) => left.at.localeCompare(right.at) || a.localeCompare(b));
-  for (const [, { candidates }] of ordered) {
-    const task = candidates.find(row => row.completed_count < row.target_count) ?? candidates[0];
-    task.completed_count++;
+  for (const [, { at, project, candidates }] of ordered) {
+    let recipient: TaskRecord | undefined;
+    for (const row of candidates) {
+      if ((row.project_id !== null && row.project_id !== project) || at < row.starts_at || at > row.due_at) continue;
+      if (row.progress_mode === "manual" && row.stored_status === "completed" && at > row.updated_at) continue;
+      recipient ??= row;
+      if (row.completed_count < row.target_count) { recipient = row; break; }
+    }
+    if (recipient) recipient.completed_count++;
   }
   return tasks;
 }
@@ -166,6 +184,17 @@ async function taskProgress(organizationId: string, userId: string, isAdmin: boo
 
 /** Legacy dashboard counters and the board share completion rules. */
 export async function readWorkTaskSummary(organizationId: string, userId: string, isAdmin: boolean, now = new Date().toISOString()) {
+  // Manual workflow status does not depend on delivery counts. Avoid fetching
+  // task descriptions or any business events on the common manual dashboard.
+  const counts = await getD1().prepare(`
+    SELECT COUNT(*) AS openWorkTasks, COUNT(*) FILTER (WHERE julianday(task.due_at) < julianday(?)) AS overdueWorkTasks,
+      COUNT(*) FILTER (WHERE task.progress_mode <> 'manual') AS automatic
+    FROM work_tasks task INNER JOIN users user ON user.id = task.assignee_user_id
+    LEFT JOIN projects project ON project.id = task.project_id AND project.organization_id = task.organization_id
+    WHERE ${taskVisibilitySql(isAdmin)} AND task.status <> 'cancelled'
+      AND (task.progress_mode <> 'manual' OR task.status <> 'completed')
+  `).bind(now, organizationId, ...(isAdmin ? [] : [userId])).first<{ openWorkTasks: number; overdueWorkTasks: number; automatic: number }>();
+  if (counts && counts.automatic === 0) return { openWorkTasks: counts.openWorkTasks, overdueWorkTasks: counts.overdueWorkTasks };
   const rows = await taskProgress(organizationId, userId, isAdmin, Date.parse(now));
   return {
     openWorkTasks: rows.filter(row => row.workflow_status !== "completed" && row.workflow_status !== "cancelled").length,

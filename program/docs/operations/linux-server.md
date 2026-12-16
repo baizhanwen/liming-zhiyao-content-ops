@@ -103,8 +103,7 @@ cd /opt/liming/current
 sudo -u liming env HOME=/var/lib/liming sh -eu <<'INSTALL'
 cd services/analyzer
 uv venv --python 3.11 .venv
-uv export --locked --extra media --no-emit-project --python 3.11 \
-  --prune funasr --prune torch --prune torchaudio --output-file requirements-cpu.txt
+uv export --locked --extra server-cpu --no-emit-project --python 3.11 --output-file requirements-cpu.txt
 uv pip sync --python .venv/bin/python --require-hashes requirements-cpu.txt
 ffmpeg -version | head -1
 ffprobe -version | head -1
@@ -121,7 +120,30 @@ sudo systemctl status liming-analyzer --no-pager
 
 两个服务使用相同的 `LIMING_HOME` 和 `PORT`。分析服务只向本机 Web 端口领取任务，从私有 `runtime.json` 读取服务令牌。更换路径或端口时同步调整两个服务模板和安装命令。在运维后台确认分析服务在线，公司管理员到工作台的「公司设置」配置结构分析模型及所需的视觉模型。首次使用可能下载语音和 OCR 模型。先分析一条已获授权的短片，再试链接采集，确认能播放原片并查看字幕和报告。可用 `journalctl -u liming-analyzer -n 100` 查看分析日志。
 
-模板默认只启一个分析进程，语音使用 faster-whisper 的 `small` CPU 模型，视觉请求并发为 1。2 核 2 GB 同时运行浏览器、语音、OCR 和 Web 仍可能内存不足。上线前用代表性片长测量内存峰值、耗时和临时磁盘占用。新公司的 200 GiB 配额只是业务上限，磁盘可用空间不足约 256 MiB 时媒体写入会被拦截。监控持久盘空间并提前扩容，系统不会自动删旧视频腾空间。
+### 4.1 视频队列与内存
+
+只启动一份 `liming-analyzer.service`，由它按需启动独立的分析子进程。用户可以连续提交多个视频，等待执行的任务保留在 SQLite。每个视频同时只允许一个任务执行。取消中的任务在释放资源或租约到期之前仍占用名额。有字幕核查等待时，调度器会等当前视频完成，给核查留出独立执行的机会。
+
+Web 服务每 5 秒检查 CPU 和可用内存，领取任务时在数据库中核对活跃任务数。以下为初始策略。
+
+| 服务器状态 | 新任务如何处理 |
+| --- | --- |
+| 队列空闲后首次启动，或采样失败 | 先执行 1 个 |
+| 已有任务占满当前名额，连续两次 CPU 使用率不超过 60% 且可用内存至少 1280 MiB | 每次多开放 1 个名额 |
+| CPU 使用率达到 80% 或可用内存不足 768 MiB | 上限降为 1，已有任务继续，等它们结束后逐个领取。至少 30 秒后才允许重新增加 |
+| 负载介于两者之间 | 暂停增加并发，空闲后收回多余名额 |
+
+`liming.service` 中 `LIMING_ANALYSIS_MAX_JOBS` 默认为 4，可设为 1 至 8 的整数。实际并发还受可用核心数和总内存约束。首个名额与 Web 预留 1024 MiB 的预算，额外每个名额按 768 MiB 估算。2 核 2 GB 最多可到 2 个，余量不够时保持 1 个。调整配置后在维护窗口重启服务。Windows 本地开发入口保留单任务执行方式。
+
+语音使用 faster-whisper 的 `small` CPU 模型。语音识别和 FFmpeg 解码各默认使用 1 个计算线程，单个任务的视觉请求并发为 1。额外子进程在任务结束后释放，首个处理进程在空闲约 45 秒后释放。重试会校验中间结果的来源。原片或分析输入发生变化时请重新分析，避免沿用旧结果。
+
+内存预算是估算值。浏览器、语音和 OCR 同时运行仍可能耗尽 2 GB 内存。正式使用前，连续提交至少 3 条代表性视频，在运维页查看执行数、等待数和限流原因，并记录内存峰值、耗时与磁盘占用。核对每条视频的原片、字幕、报告和重启后的播放情况。
+
+### 4.2 上传与临时文件
+
+手工上传视频和导入素材时，Web 服务边接收边计算校验值，先写入私有的 `LIMING_HOME/upload-spool`，随后写入媒体目录。磁盘应容得下临时文件和正式文件。请求结束即清理暂存，重启时只清理符合命名规则的残留文件。分析服务只清理自己工作目录下带有识别标记的临时目录。
+
+新公司的 200 GiB 配额只是业务上限，磁盘可用空间不足约 256 MiB 时媒体写入会被拦截。监控持久盘空间并提前扩容，系统不会自动删旧视频腾空间。
 
 ## 5. 独立运维服务
 

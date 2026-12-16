@@ -11,6 +11,7 @@ import { databaseAdapter, openDatabase } from "./sqlite.mjs";
 import { readRelease, root } from "./release.mjs";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 
 const base = realpathSync(tmpdir());
 const home = mkdtempSync(path.join(base, "liming-server-smoke-"));
@@ -83,7 +84,9 @@ try {
   assert.equal(summary.database, true);
   assert.equal(summary.media, true);
   assert.equal(summary.queue.waiting, 0);
-  assert.deepEqual(Object.keys(summary).sort(), ["at", "database", "disk", "heartbeat", "media", "queue"]);
+  assert.deepEqual(Object.keys(summary).sort(), ["at", "capacity", "database", "disk", "heartbeat", "media", "queue"]);
+  assert.deepEqual(Object.keys(summary.capacity).sort(), ["limit", "max", "reason"]);
+  assert.equal(summary.capacity.limit, 1);
   assert.ok(migrations.length > 0);
   assert.ok(expect(await http("/api/first-run"), 200).setupRequired);
   expect(await http("/api/auth/session", { headers: {
@@ -140,7 +143,29 @@ try {
     });
     assert.equal(idle.status, 2, idle.error?.message || idle.stderr); // Healthy worker, empty queue.
     assert.equal(sqlite.prepare("SELECT count(*) n FROM analyzer_workers WHERE status='online'").get().n, 1);
-    console.log("PASS bundled analyzer entrypoint, service authentication and idle polling");
+    // --once bypasses the continuous scheduler. Confirm two live polls from
+    // the production entrypoint before creating any media or loading models.
+    const scheduler = spawn(process.env.LIMING_ANALYZER_PYTHON, ["-B", "server/analyzer.py", "--idle-seconds", "0.5"], {
+      cwd: root, windowsHide: true, stdio: ["ignore", "ignore", "inherit"],
+      env: { ...process.env, LIMING_HOME: home, PORT: new URL(app.origin).port,
+        ANALYZER_WORKER_ID: "scheduler-smoke", PYTHONUTF8: "1" },
+    });
+    const closed = once(scheduler, "close");
+    try {
+      const seen = sqlite.prepare("SELECT started_at, last_seen_at FROM analyzer_workers WHERE worker_id='scheduler-smoke'");
+      const deadline = Date.now() + 15000;
+      for (;;) {
+        const row = seen.get();
+        if (row && row.last_seen_at > row.started_at) break;
+        assert.ok(scheduler.exitCode === null && Date.now() < deadline, "Scheduler did not poll the real claim route twice");
+        await delay(100);
+      }
+      assert.equal(sqlite.prepare("SELECT count(*) n FROM analyzer_workers WHERE worker_id LIKE 'scheduler-smoke:slot-%'").get().n, 0);
+    } finally {
+      scheduler.kill();
+      await closed;
+    }
+    console.log("PASS bundled analyzer entrypoint, authentication, idle dispatcher and repeated polling");
   }
   analyzer("start");
   const clip = readFileSync(path.join(home, "sample.mp4"));

@@ -12,6 +12,11 @@ _DIAGNOSTIC_STAGES = frozenset({
 _PACKAGE_ROOT = Path(__file__).resolve().parent
 
 
+class CheckpointSourceChanged(RuntimeError):
+    def __init__(self):
+        super().__init__("原片、分析输入或检查点版本已变化，不能局部重试。已保留原结果，请核对后选择完整重新分析。")
+
+
 def safe_source_diagnostic(error: Exception, stage: str) -> dict:
     """Keep code locations and OS error numbers without exception text or locals."""
     diagnostic = {"stage": stage if isinstance(stage, str) and stage in _DIAGNOSTIC_STAGES else "collector", "errors": []}

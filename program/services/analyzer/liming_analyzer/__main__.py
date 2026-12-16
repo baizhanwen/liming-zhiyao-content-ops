@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 import threading
+from contextlib import contextmanager
 from dataclasses import replace
 
 from .api_client import AnalyzerApiClient, AnalyzerApiError, ClaimedJob, Processor
@@ -12,6 +14,26 @@ from .platform_runtime import InstanceAlreadyRunning
 from .task_progress import observe
 from .visual_mode import job_visual_analysis_mode
 from .worker import process_once, run_forever
+
+
+@contextmanager
+def _model_cache_access(stopped):
+    if not os.environ.get("LIMING_ANALYZER_HOME"):
+        yield
+        return
+    from .platform_runtime import InstanceLock, installation_root
+
+    # Shared model downloads and cache repair must not race across children.
+    # The existing warm-up heartbeat and owner timeout remain active while waiting.
+    while not stopped.is_set():
+        try:
+            lock = InstanceLock(installation_root(), "model-cache", wait_ms=2000)
+        except InstanceAlreadyRunning:
+            continue
+        with lock:
+            yield
+        return
+    raise RuntimeError("Model initialization cancelled before cache acquisition")
 
 
 def build_lazy_processor(settings: AnalyzerSettings, client: AnalyzerApiClient, monitor=None) -> Processor:
@@ -57,8 +79,9 @@ def build_lazy_processor(settings: AnalyzerSettings, client: AnalyzerApiClient, 
             thread.start()
             try:
                 options = {"visual_analysis_mode": visual_mode} if visual_mode != "hybrid" else {}
-                pipeline = (build_pipeline(active_settings, client, transcript_only=True, **options)
-                            if transcript_only else build_pipeline(active_settings, client, **options))
+                with _model_cache_access(stop_heartbeat):
+                    pipeline = (build_pipeline(active_settings, client, transcript_only=True, **options)
+                                if transcript_only else build_pipeline(active_settings, client, **options))
                 pipeline_settings = pipeline_key
                 if monitor is not None:
                     pipeline.runtime_monitor = monitor
@@ -79,7 +102,7 @@ def configure_worker_logging() -> None:
     logging.getLogger("liming_analyzer").setLevel(logging.INFO)
 
 
-def main() -> int:
+def main(*, server: bool = False) -> int:
     configure_worker_logging()
     logging.getLogger(__name__).info("Analyzer entrypoint: %s", __file__)
     parser = argparse.ArgumentParser(description="Liming Zhiyao video analyzer worker")
@@ -93,6 +116,10 @@ def main() -> int:
         from .subtitle_inspection_worker import process_subtitle_inspection_once
         watch_supervisor()
         with InstanceLock(installation_root()):
+            if server and not args.once:
+                from .server_pool import serve
+                serve(settings, root=installation_root(), idle_seconds=max(0.5, args.idle_seconds))
+                return 0
             client = build_client(settings)
             with IsolatedProcessor(settings, client) as processor:
                 if args.once:

@@ -94,7 +94,8 @@ class FasterWhisperSpeechRecognizer:
 
         return WhisperModel(
             str(self.model_path), device=device, compute_type="int8" if device == "cpu" else "float16",
-            cpu_threads=max(1, min(os.cpu_count() or 4, 4)), local_files_only=True,
+            cpu_threads=max(1, min(os.cpu_count() or 4, int(os.environ.get("ANALYZER_CPU_THREADS", "4")), 4)),
+            local_files_only=True,
         )
 
     def transcribe(self, audio):

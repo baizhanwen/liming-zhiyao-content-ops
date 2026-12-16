@@ -42,14 +42,27 @@ jobs:
           python-version: "3.11"
       - uses: astral-sh/setup-uv@v6
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - run: uv sync --locked --no-install-project --project services/analyzer --python 3.11
+      - name: Check the Linux CPU dependency set
+        run: |
+          uv export --locked --extra server-cpu --no-emit-project --project services/analyzer --python 3.11 --output-file "$RUNNER_TEMP/cpu.txt" >/dev/null
+          grep -q '^faster-whisper==' "$RUNNER_TEMP/cpu.txt"
+          grep -q '^paddlepaddle==' "$RUNNER_TEMP/cpu.txt"
+          if grep -Eiq '^(torch|torchaudio|funasr|triton|nvidia-[^=]+|cuda-[^=]+|paddlepaddle-gpu)==' "$RUNNER_TEMP/cpu.txt"; then
+            echo "Unexpected non-server dependency"; exit 1
+          fi
+      - run: uv sync --locked --extra dev --no-install-project --project services/analyzer --python 3.11
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: npm run build
       - run: npm run test:server
         env:
           LIMING_ANALYZER_PYTHON: services/analyzer/.venv/bin/python
-      - run: node --test tests/analysis-task-progress.test.mjs tests/content-version-lifecycle.test.mjs tests/work-task-progress-api.test.mjs
+          LIMING_TEST_PYTHON: services/analyzer/.venv/bin/python
+      - run: node --test tests/analysis-task-progress.test.mjs tests/content-version-lifecycle.test.mjs tests/work-task-progress-api.test.mjs tests/lan-analysis-behavior.test.mjs tests/dashboard-metrics-api.test.mjs tests/performance-visibility.test.mjs
+      - name: Exercise simultaneous children, recovery and Linux permissions
+        run: |
+          cd services/analyzer
+          .venv/bin/python -m pytest -q tests/test_server_pool.py tests/test_control_recovery.py tests/test_module_response_repair.py tests/test_report_revalidation.py tests/test_posix_runtime.py tests/test_collection_mode.py tests/collector/test_adapter.py::test_symlink_ancestor_rejected
       - run: npm run server:pack
       - name: Start isolated release with production dependencies only
         run: |

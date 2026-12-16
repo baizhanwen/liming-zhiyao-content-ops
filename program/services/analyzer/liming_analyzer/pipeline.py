@@ -59,7 +59,7 @@ def _transcript_payload(transcript: TranscriptOutput) -> dict[str, Any]:
 
 def _read_transcript(value: Any) -> TranscriptOutput:
     if not isinstance(value, Mapping) or not isinstance(value.get("segments"), list):
-        raise ValueError("invalid saved transcript")
+        raise TypeError("invalid saved transcript")
     rows = []
     for row in value["segments"]:
         if (not isinstance(row, Mapping) or type(row.get("start_ms")) is not int
@@ -569,6 +569,10 @@ class AnalysisPipeline:
         with TemporaryDirectory(prefix="liming-analysis-") as temporary:
             workspace = Path(temporary)
             restored = _restore_evidence_checkpoint(job, workspace)
+            if (restored is None and isinstance(job.checkpoint, Mapping) and
+                    (job.checkpoint.get("retry_module_keys") or job.checkpoint.get("retry_review_segment_ids"))):
+                from .source_errors import CheckpointSourceChanged
+                raise CheckpointSourceChanged()
             if isinstance(job.checkpoint, Mapping) and job.checkpoint.get("report_revalidation_only") is True and restored is None:
                 raise RuntimeError("报告复验所需的原始证据检查点无效，未重新获取或转写媒体。")
             if restored is not None:

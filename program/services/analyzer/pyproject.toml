@@ -19,6 +19,14 @@ dependencies = [
 liming-analyzer = "liming_analyzer.__main__:main"
 
 [project.optional-dependencies]
+# Single Linux CPU engine. Keep the workstation backends out of the server install.
+server-cpu = [
+  "paddleocr>=3.7,<4",
+  "paddlepaddle==3.2.0",
+  "opencv-contrib-python==4.10.0.84",
+  "faster-whisper>=1.1,<2",
+  "av==16.1.0",
+]
 media = [
   "funasr>=1.4,<2",
   "torch>=2.11,<2.12",

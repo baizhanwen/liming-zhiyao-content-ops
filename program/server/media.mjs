@@ -19,7 +19,7 @@ function privateDirectory(stat) {
   }
 }
 
-function checkSpace(stats, bytes = 0) {
+export function checkSpace(stats, bytes = 0) {
   if (stats.bavail * stats.bsize < reserve + bytes) {
     throw Object.assign(new Error("Insufficient media disk space"), { code: "ENOSPC" });
   }

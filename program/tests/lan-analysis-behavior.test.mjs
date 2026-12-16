@@ -121,8 +121,63 @@ function fixture(t) {
   }
   const submit = (project = "project-1", url = "https://www.douyin.com/video/1234567890123456789", user = "user-1") => load("app/api/videos/from-url/route.ts").POST(new Request("http://localhost/api/videos/from-url", { method: "POST", headers: { "content-type": "application/json", "x-test-user": user }, body: JSON.stringify({ organizationId: "org-1", projectId: project, url }) }));
   const claim = (worker = "worker-1") => load("app/api/internal/analysis-jobs/claim/route.ts").POST(new Request("http://localhost/api/internal/analysis-jobs/claim", { method: "POST", headers: { authorization: "Bearer test-service-token", "content-type": "application/json" }, body: JSON.stringify({ workerId: worker, leaseSeconds: 300 }) }));
-  return { sqlite, db, objects, load, submit, claim, synchronizeSubmissions };
+  return { sqlite, db, objects, load, submit, claim, synchronizeSubmissions, server: mocks.get("cloudflare:workers").env };
 }
+
+test("server leases expand under light load, serialize under pressure and fence each worker", async t => {
+  const f = fixture(t);
+  let limit = 1;
+  f.server.SERVER_ANALYSIS_SLOTS = () => limit;
+  for (let i = 0; i < 6; i++) {
+    assert.equal((await f.submit("project-1", "https://www.douyin.com/video/423456789012345678" + i)).status, 202);
+  }
+  assert.equal((await f.claim("first")).status, 200);
+  assert.equal((await f.claim("second")).status, 204);
+  limit = 3;
+  assert.equal((await f.claim("first")).status, 204);
+  const attempts = await Promise.all(["second", "third", "fourth", "fifth"].map(worker => f.claim(worker)));
+  assert.equal(attempts.filter(r => r.status === 200).length, 2);
+  const active = () => f.sqlite.prepare("SELECT id,lease_owner FROM analysis_jobs WHERE lease_owner IS NOT NULL ORDER BY id").all();
+  const held = active();
+  assert.equal(held.length, 3);
+  assert.equal(new Set(held.map(x => x.lease_owner)).size, 3);
+  limit = 1;
+  assert.equal((await f.claim("extra")).status, 204);
+  assert.deepEqual(active(), held);
+  for (const { id } of held) {
+    assert.equal((await f.claim("extra")).status, 204);
+    f.sqlite.prepare("UPDATE analysis_jobs SET status='completed', lease_owner=NULL, lease_expires_at=NULL WHERE id=?").run(id);
+  }
+  assert.equal((await f.claim("extra")).status, 200);
+  assert.equal((await f.claim("other")).status, 204);
+  limit = 2;
+  assert.equal((await f.claim("other")).status, 200);
+});
+
+test("a queued subtitle inspection drains busy slots without starving subsequent video analysis", async t => {
+  const f = fixture(t);
+  f.server.SERVER_ANALYSIS_SLOTS = () => 2;
+  const { video } = await (await f.submit()).json();
+  assert.equal((await f.submit("project-1", "https://www.douyin.com/video/1234567890123456890")).status, 202);
+  assert.equal((await f.claim("worker-1")).status, 200);
+  const now = new Date().toISOString(), until = new Date(Date.now() + 120000).toISOString();
+  f.sqlite.prepare(`INSERT INTO media_assets(id,organization_id,project_id,video_id,kind,r2_key,filename,content_type,size_bytes,sha256,created_at,updated_at,created_by,updated_by)
+    VALUES ('archive','org-1','project-1',?,'source_video','clip','demo.mp4','video/mp4',3,?,?,?,'user-1','user-1')`)
+    .run(video.id, "a".repeat(64), now, now);
+  f.sqlite.prepare(`INSERT INTO subtitle_inspections(id,organization_id,project_id,video_id,media_asset_id,start_ms,end_ms,status,created_at,expires_at)
+    VALUES('inspection','org-1','project-1',?,'archive',0,1000,'queued',?,?)`).run(video.id, now, until);
+  assert.equal((await f.claim("worker-2")).status, 204);
+  f.sqlite.exec("UPDATE analysis_jobs SET status='completed', lease_owner=NULL, lease_expires_at=NULL WHERE lease_owner='worker-1'");
+  const claimInspection = f.load("app/api/internal/subtitle-inspections/claim/route.ts").POST;
+  const result = await claimInspection(new Request("http://localhost/api/internal/subtitle-inspections/claim", {
+    method: "POST", headers: { authorization: "Bearer test-service-token", "content-type": "application/json" },
+    body: JSON.stringify({ workerId: "worker-1" }),
+  }));
+  assert.equal(result.status, 200);
+  assert.equal((await f.claim("worker-2")).status, 204);
+  f.sqlite.exec("DELETE FROM subtitle_inspections WHERE id='inspection'");
+  assert.equal((await f.claim("worker-2")).status, 200);
+});
 
 test("simultaneous same-project URL submissions keep one task and return a useful conflict", async (t) => {
   const f = fixture(t);

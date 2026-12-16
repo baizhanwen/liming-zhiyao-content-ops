@@ -284,6 +284,7 @@ function prepareMaterialInsert(db: D1Database, marker: string, sql: string) {
 }
 
 export async function POST(request: Request) {
+  let cleanup: (() => Promise<void>) | undefined;
   let imported = 0, skipped = 0, entryIndex = 0, entryCount = 0;
   const progress = () => ({ imported, skipped, failedEntry: entryCount ? entryIndex + 1 : null, remaining: Math.max(0, entryCount - entryIndex) });
   const progressError = (code: string, message: string, status: number) => Response.json({ error: { code, message }, progress: progress() }, { status });
@@ -296,7 +297,9 @@ export async function POST(request: Request) {
   try {
     if (!await readRequestIdentity(request)) return apiError("AUTH_REQUIRED", "请先登录后再迁移素材中心。", 401);
     if (mediaStorageDisabled) return mediaUnavailable();
-    const form = await readBoundedFormData(request, MAX_IMPORT_BYTES + MATERIAL_MAX_MANIFEST_BYTES + 1024 * 1024, "迁移请求过大，请分批导入；媒体合计最多 750 MiB，清单最多 20000000 字节。"); const organizationId = cleanText(form.get("organizationId"), 100, true)?.trim(); const projectId = cleanText(form.get("projectId"), 100, true)?.trim(); const manifestText = cleanText(form.get("manifest"), 20_000_000, true);
+    const form = await readBoundedFormData(request, MAX_IMPORT_BYTES + MATERIAL_MAX_MANIFEST_BYTES + 1024 * 1024, "迁移请求过大，请分批导入；媒体合计最多 750 MiB，清单最多 20000000 字节。", true);
+    cleanup = form.dispose;
+    const organizationId = cleanText(form.get("organizationId"), 100, true)?.trim(); const projectId = cleanText(form.get("projectId"), 100, true)?.trim(); const manifestText = cleanText(form.get("manifest"), 20_000_000, true);
     if (!organizationId || !projectId || !manifestText) return apiError("IMPORT_SCOPE_REQUIRED", "缺少公司、目标项目或素材包清单。", 400);
     const authorization = await requireLibraryManager(request, organizationId); if (authorization.response) return authorization.response;
     const projectAccess = await getProjectAccess(authorization.identity!.authSubject, organizationId, projectId);
@@ -321,7 +324,9 @@ export async function POST(request: Request) {
       try {
         for (const rawAsset of assets) {
           const blobName = cleanText(rawAsset.blobName, 200, true); const file = blobName ? files.get(blobName) : undefined; if (!blobName || !file) throw new Error(`素材文件 ${blobName || "(未命名)"} 缺失。`);
-          const bytes = await file.arrayBuffer(); const digest = await sha256Hex(bytes); if (rawAsset.sha256 && digest !== rawAsset.sha256) throw new Error(`素材文件 ${rawAsset.filename} 校验失败，迁移包可能不完整。`);
+          const bytes = form.digestOf ? file : await file.arrayBuffer();
+          const digest = bytes instanceof File ? form.digestOf!(bytes) : await sha256Hex(bytes);
+          if (rawAsset.sha256 && digest !== rawAsset.sha256) throw new Error(`素材文件 ${rawAsset.filename} 校验失败，迁移包可能不完整。`);
           const assetId = crypto.randomUUID(); const filename = cleanFilename(rawAsset.filename); const kind = cleanText(rawAsset.kind, 30, true); const contentType = cleanText(rawAsset.contentType, 120) || file.type || "application/octet-stream";
           if (!kind || !transferableAssetKinds.has(kind)) throw new Error("素材包包含不支持的媒体类型。");
           const r2Key = `organizations/${organizationId}/projects/${projectId}/videos/${videoId}/import/${assetId}-${filename}`;
@@ -329,7 +334,7 @@ export async function POST(request: Request) {
           const stored = await bucket.put(r2Key, bytes, { httpMetadata: { contentType }, customMetadata: { organizationId, projectId, videoId, sha256: digest, imported: "true" } });
           if (!stored) throw new Error("素材文件写入未确认。");
           assetIds.set(blobName, assetId);
-          rawAsset.id = assetId; rawAsset.filename = filename; rawAsset.contentType = contentType; rawAsset.sizeBytes = bytes.byteLength; rawAsset.sha256 = digest; rawAsset.downloadUrl = r2Key;
+          rawAsset.id = assetId; rawAsset.filename = filename; rawAsset.contentType = contentType; rawAsset.sizeBytes = file.size; rawAsset.sha256 = digest; rawAsset.downloadUrl = r2Key;
         }
         const analysisState = importedAnalysisState(rawEntry.analyses ?? [], now);
         const transcriptReviewEnabled = importedTranscriptReviewEnabled(rawEntry.analyses ?? [], now);
@@ -387,4 +392,5 @@ export async function POST(request: Request) {
     }
     return Response.json({ imported, skipped });
   } catch (error) { return await failure(error); }
+  finally { await cleanup?.(); }
 }

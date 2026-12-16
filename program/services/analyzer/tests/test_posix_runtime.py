@@ -9,6 +9,10 @@ import time
 import unittest
 from pathlib import Path
 
+if os.name != "posix":
+    # The POSIX process guard imports multiprocessing.reduction.DupFd.
+    raise unittest.SkipTest("POSIX analyzer ownership")
+
 from liming_analyzer.posix_runtime import (
     InstanceAlreadyRunning,
     InstanceLock,

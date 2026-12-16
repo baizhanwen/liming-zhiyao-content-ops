@@ -22,6 +22,7 @@ export async function POST(request: Request) {
   let storedKey: string | null = null;
   let batchAttempted = false;
   let submittedResponse: Response | null = null;
+  let cleanup: (() => Promise<void>) | undefined;
   try {
     const organizationId = request.headers.get("x-organization-id")?.trim() ?? ""; const projectId = request.headers.get("x-project-id")?.trim() ?? "";
     if (!organizationId || !projectId) return apiError("PROJECT_SCOPE_REQUIRED", "缺少公司或项目范围。", 400);
@@ -29,6 +30,7 @@ export async function POST(request: Request) {
     if (!access || !canWriteProjectAccess(access)) return apiError("WRITE_ACCESS_REQUIRED", "当前角色不能上传分析素材。", 403);
     if (mediaStorageDisabled) return mediaUnavailable();
     const form = await readBoundedFormData(request, MAX_UPLOAD_BYTES + 64 * 1024, "上传请求过大，单文件最多 50 MB，请重新选择文件后分批提交。"); const file = form.get("file"); const analysisProfile = normalizeAnalysisProfile(form.get("analysisProfile"));
+    cleanup = form.dispose;
     const requestedVisualMode = form.get("visualAnalysisMode");
     if (requestedVisualMode !== null && !isVisualAnalysisMode(requestedVisualMode)) return apiError("INVALID_VISUAL_ANALYSIS_MODE", "请选择有效的画面分析模式。", 400);
     const requestedSamplingLevel = form.get("visualSamplingLevel");
@@ -41,7 +43,10 @@ export async function POST(request: Request) {
     if (!(file instanceof File)) return apiError("FILE_REQUIRED", "请选择视频或音频文件。", 400);
     if (!allowedTypes.has(file.type)) return apiError("UNSUPPORTED_MEDIA_TYPE", "仅支持 MP4、MOV、WebM、MP3、M4A 和 WAV。", 415);
     if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) return apiError("INVALID_FILE_SIZE", "文件大小需要在 1 字节至 50 MB 之间。", 413);
-    const user = await ensureUser(identity); const db = getD1(); const bytes = await file.arrayBuffer(); const sha256 = await sha256Hex(bytes); const now = new Date().toISOString();
+    const user = await ensureUser(identity); const db = getD1();
+    const bytes = form.digestOf ? file : await file.arrayBuffer();
+    const sha256 = bytes instanceof File ? form.digestOf!(bytes) : await sha256Hex(bytes);
+    const now = new Date().toISOString();
     const submission = { organizationId, projectId, userId: user.id, now, sourceType: "upload" as const, sourceHash: sha256, filename: file.name, visualAnalysisMode, visualSamplingLevel, executionMode };
     const assertAccess = createProjectWriteAssertion(db, submission, async () => (await readRequestIdentity(request))?.authSubject === identity.authSubject);
     await assertAccess();
@@ -87,5 +92,5 @@ export async function POST(request: Request) {
     if (error instanceof ProjectWriteAccessChangedError) return apiError(error.code, "登录状态或项目权限已改变，本次资料未保存。请刷新确认权限后重新提交。", 403);
     if (isAnalysisSubmissionConflict(error)) return apiError("VIDEO_SUBMISSION_CONFLICT", "相同素材已被其他成员提交。本次没有新建分析任务，请刷新列表；若素材在其他项目，再次提交即可复用。", 409);
     return errorResponse(error);
-  }
+  } finally { await cleanup?.(); }
 }

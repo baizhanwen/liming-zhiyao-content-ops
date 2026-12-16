@@ -29,6 +29,7 @@
     "knowledge:local:sync": "node scripts/sync-authorized-knowledge.mjs"
   },
   "dependencies": {
+    "busboy": "1.6.0",
     "drizzle-orm": "0.45.2",
     "echarts": "^6.1.0",
     "fflate": "^0.7.4",

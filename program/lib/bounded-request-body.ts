@@ -1,3 +1,5 @@
+import { env } from "cloudflare:workers";
+
 export class RequestBodyError extends Error {
   constructor(readonly code: string, message: string, readonly status: number) { super(message); }
 }
@@ -59,12 +61,24 @@ async function boundedBody(request: Request, maximumBytes: number, sizeMessage: 
   return { stream, exceeded: () => exceeded, tooLarge, dispose };
 }
 
-export async function readBoundedFormData(request: Request, maximumBytes: number, sizeMessage: string) {
+export type UploadForm = FormData & { dispose?: () => Promise<void>; digestOf?: (file: File) => string };
+
+export async function readBoundedFormData(request: Request, maximumBytes: number, sizeMessage: string, material = false): Promise<UploadForm> {
   const body = await boundedBody(request, maximumBytes, sizeMessage);
-  try { return await new Response(body.stream, { headers: { "content-type": request.headers.get("content-type") ?? "" } }).formData(); }
-  catch {
+  const parse = (env as typeof env & {
+    SERVER_UPLOAD_FORM?: (body: ReadableStream<Uint8Array>, type: string, material: boolean) => Promise<UploadForm>;
+  }).SERVER_UPLOAD_FORM;
+  const contentType = request.headers.get("content-type") ?? "";
+  try {
+    if (parse) return await parse(body.stream, contentType, material);
+    return await new Response(body.stream, { headers: { "content-type": contentType } }).formData();
+  } catch (error) {
     body.dispose();
     if (body.exceeded()) throw body.tooLarge();
+    if (error instanceof Error && "code" in error) {
+      if (error.code === "LIMIT_FIELD_SIZE") throw body.tooLarge();
+      if (error.code === "ENOSPC") throw new RequestBodyError("STORAGE_SPACE_LOW", "暂存空间不足，请联系管理员。", 507);
+    }
     throw new RequestBodyError("INVALID_MULTIPART", "上传内容不完整或格式无效，请重新选择文件后提交。", 400);
   }
 }

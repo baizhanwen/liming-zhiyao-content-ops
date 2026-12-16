@@ -133,9 +133,13 @@ def test_changed_source_cannot_revalidate_a_previous_synthesis_on_targeted_retry
     _first, _sdk, _ledger, checkpoints = run_reviewed()
     media, transcript, visuals = review_inputs()
     media = replace(media, info=replace(media.info, width=media.info.width + 1))
-    result, sdk, _ledger, resumed = run_reviewed(checkpoint=checkpoints[-1], targets=[MODULES[0]],
-        custom_inputs=(media, transcript, visuals))
-    assert module_section(result, "synthesis")["status"] == "not_acquired"
-    assert module_section(result, "synthesis")["diagnostics"]["reused"] is False
-    assert not any(row["task"] == "content_classification:synthesis" for row in sdk.calls)
-    assert "synthesis" not in resumed[-1]["modules"]
+    from liming_analyzer.source_errors import CheckpointSourceChanged
+    from liming_analyzer.worker import classify_worker_error
+
+    sdk = ReviewedSdk()
+    saved = copy.deepcopy(checkpoints[-1])
+    with pytest.raises(CheckpointSourceChanged, match="完整重新分析") as error:
+        run_reviewed(sdk, checkpoint=checkpoints[-1], targets=[MODULES[0]], custom_inputs=(media, transcript, visuals))
+    assert classify_worker_error(error.value)[0] == "CHECKPOINT_SOURCE_CHANGED"
+    assert not sdk.calls
+    assert saved == checkpoints[-1]

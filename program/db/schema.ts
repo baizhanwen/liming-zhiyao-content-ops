@@ -187,6 +187,7 @@ export const analysisJobs = sqliteTable("analysis_jobs", {
   index("idx_analysis_jobs_project_status_created").on(table.organizationId, table.projectId, table.status, table.createdAt),
   index("analysis_jobs_org_created_idx").on(table.organizationId, table.createdAt),
   index("idx_analysis_jobs_claimable").on(table.status, table.leaseExpiresAt, table.createdAt),
+  index("analysis_jobs_live_lease_idx").on(table.leaseExpiresAt, table.leaseOwner, table.videoId).where(sql`${table.leaseOwner} is not null`),
 ]);
 
 export const subtitleInspections = sqliteTable("subtitle_inspections", {

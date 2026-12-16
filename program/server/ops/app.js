@@ -191,6 +191,13 @@ function display({ status: s, user, allowRestart }) {
     return box;
   }));
   const alerts = [];
+  if (s.capacity) {
+    const { limit, max, reason } = s.capacity;
+    const why = { warming: "正在采样", cooldown: "等待负载稳定", ready: "按需扩容", memory: "内存余量不足",
+      cpu: "CPU 繁忙", ceiling: "已达到当前资源上限", unknown: "采样异常，按单任务运行" };
+    alerts.push(element("p", "当前并发上限 " + limit + " · 配置上限 " + max + " · " + why[reason]));
+    if (s.queue && s.queue.running + s.queue.stopping > limit) alerts.push(element("p", "正在等待已有任务结束，暂不领取新任务。"));
+  }
   if (s.queue) alerts.push(element("p", "过去 24 小时失败 " + s.queue.failed + " 项，长时间无进度 " + s.queue.stale + " 项。"));
   else alerts.push(element("p", "暂时无法读取队列，未知项不计作零。"));
   const issues = Object.entries(s.states).filter(([, state]) => !["ok", "unknown"].includes(state));

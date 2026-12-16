@@ -30,8 +30,12 @@ export function projectStatus(raw, now) {
   const queue = recent && raw.database === true && keys.every(k => count(raw.queue?.[k]))
     ? Object.fromEntries(keys.map(k => [k, raw.queue[k]])) : null;
   const heartbeat = queue && count(raw.heartbeat) ? raw.heartbeat : null;
+  const cap = recent && raw.capacity;
+  const capacity = count(cap?.max) && cap.max <= 8 && count(cap.limit) && cap.limit > 0 && cap.limit <= cap.max &&
+    ["warming", "cooldown", "ready", "memory", "cpu", "ceiling", "unknown"].includes(cap.reason)
+    ? { limit: cap.limit, max: cap.max, reason: cap.reason } : null;
   return {
-    sampleAt: recent ? raw.at : null, disk, queue, heartbeat,
+    sampleAt: recent ? raw.at : null, disk, queue, heartbeat, capacity,
     database: !recent ? "unknown" : raw.database === true ? "ok" : "error",
     media: !recent ? "unknown" : raw.media === true ? "ok" : "error",
     analyzer: !queue ? "unknown" : heartbeat && now - heartbeat <= 45000 && heartbeat <= now + 5000 ? "ok" : "offline",

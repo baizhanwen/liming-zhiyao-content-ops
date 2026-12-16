@@ -7,6 +7,8 @@ import { databaseStatus } from "./migrations.mjs";
 import { readRelease, root, outDir } from "./release.mjs";
 import { databaseAdapter, transaction } from "./sqlite.mjs";
 import { openMediaStore } from "./media.mjs";
+import { openUploads } from "./uploads.mjs";
+import { watchCapacity } from "./analysis-capacity.mjs";
 import { collectSummary, publishSummary } from "./ops/summary.mjs";
 
 export async function startServer({ home, port, statusDir = process.env.LIMING_STATUS_DIR }) {
@@ -18,9 +20,10 @@ export async function startServer({ home, port, statusDir = process.env.LIMING_S
   const unlock = acquireLock(paths);
   const pending = new Set();
   const key = Symbol.for("liming.server.runtime");
-  let sqlite, server, stopPublishing;
+  let sqlite, server, stopPublishing, capacity;
   function release() {
     stopPublishing?.();
+    capacity?.stop();
     delete globalThis[key];
     try { sqlite?.close(); }
     finally { unlock(); }
@@ -29,11 +32,14 @@ export async function startServer({ home, port, statusDir = process.env.LIMING_S
     const installation = openInstallation(paths, migrations);
     sqlite = installation.sqlite;
     const media = openMediaStore(paths.home, sqlite);
+    capacity = watchCapacity(sqlite, Number(process.env.LIMING_ANALYSIS_MAX_JOBS || 4));
     globalThis[key] = {
       env: Object.freeze({
         ...installation.secrets, DB: databaseAdapter(sqlite), BUILD_ID: buildId,
         SERVER_DATABASE_STATUS: () => databaseStatus(sqlite, migrations),
         MEDIA: media, SERVER_MEDIA_STATUS: media.status,
+        SERVER_ANALYSIS_SLOTS: () => capacity.report().limit,
+        SERVER_UPLOAD_FORM: openUploads(paths.home),
         DELIVERY_MODE: "1", FIRST_RUN_REQUIRE_SETUP_CODE: "1",
         LOCAL_DEV_AUTH: "0", TRUST_FORWARDED_IDENTITY: "0",
       }),
@@ -54,8 +60,10 @@ export async function startServer({ home, port, statusDir = process.env.LIMING_S
       sqlite.exec("DELETE FROM local_sessions");
     });
     const origin = "http://127.0.0.1:" + app.port;
-    stopPublishing = publishSummary(statusDir, () => collectSummary(sqlite, path.join(paths.home, "media"),
-      () => databaseStatus(sqlite, migrations), media.status));
+    stopPublishing = publishSummary(statusDir, () => ({
+      ...collectSummary(sqlite, path.join(paths.home, "media"), () => databaseStatus(sqlite, migrations), media.status),
+      capacity: capacity.report(),
+    }));
     console.log("Liming server ready", origin, buildId, "SQLite", installation.status.version);
     return {
       origin,

@@ -90,6 +90,38 @@ test("overlapping tasks share deliveries once across board, detail, summary and 
   assert.deepEqual(report.details.analyses, { shown: 3, total: 3 });
 });
 
+test("manual dashboard omits events and the board reads overlapping deliveries only once", async t => {
+  const { f, org, owner, project, first, context, add, create } = await setup(t);
+  const { listWorkTasks, readWorkTaskSummary } = f.load("lib/work-tasks.ts");
+  for (let i = 0; i < 12; i++) {
+    await expectResponse(create({ title: "选题任务" + i, targetCount: 1 }), 201);
+    add("topic_ideas", { ...context, project_id: project, created_by: first, id: crypto.randomUUID(),
+      title: "选题" + i, source_type: "manual", created_at: "2030-01-01T00:00:00.000Z" });
+  }
+  const prepare = f.db.prepare;
+  let eventsRead = 0, queries = 0;
+  f.db.prepare = query => {
+    const statement = prepare(query);
+    queries++;
+    const read = statement.all;
+    statement.all = async () => {
+      const result = await read();
+      for (const row of result.results) eventsRead += JSON.parse(row.deliveries ?? "[]").length;
+      return result;
+    };
+    return statement;
+  };
+  assert.deepEqual(await readWorkTaskSummary(org, owner.userId, true), { openWorkTasks: 12, overdueWorkTasks: 0 });
+  assert.equal(queries, 1);
+  assert.equal(eventsRead, 0);
+  const board = await listWorkTasks(org, owner.userId, true);
+  assert.deepEqual(board.map(row => row.completed_count), Array(12).fill(1));
+  assert.equal(eventsRead, 12);
+  f.sqlite.exec("UPDATE work_tasks SET progress_mode='count'");
+  assert.equal((await readWorkTaskSummary(org, owner.userId, true)).openWorkTasks, 0);
+  assert.equal(eventsRead, 24);
+});
+
 test("a cancelled task cannot take a topic from another assignment", async t => {
   const { f, project, first, context, add, create, list } = await setup(t);
   const { workTask: one } = await expectResponse(create({ dueAt: "2098-01-01T00:00:00.000Z" }), 201);

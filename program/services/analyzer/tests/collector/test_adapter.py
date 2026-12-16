@@ -171,7 +171,13 @@ def test_adapter_rejects_one_byte_over_one_gib_before_probe_or_hash(tmp_path, mo
 
 def test_symlink_ancestor_rejected(tmp_path):
     real=tmp_path/'real'; real.mkdir()
-    link=tmp_path/'link';link.symlink_to(real,target_is_directory=True)
+    link=tmp_path/'link'
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError as error:
+        if getattr(error, 'winerror', None) == 1314:
+            pytest.skip('Windows account cannot create symlinks. Exercised on Linux CI.')
+        raise
     with pytest.raises(CollectorError) as err:
         collect(PAGE,link/'job')
     assert err.value.code == 'unsafe_storage'

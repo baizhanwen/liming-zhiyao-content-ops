@@ -31,6 +31,13 @@ export function normalizeWorkerId(value: unknown) {
   return typeof value === "string" && WORKER_ID_PATTERN.test(value) ? value : null;
 }
 
+// Only the local production runtime can grant additional leases. Neither the
+// browser nor an analyzer can increase the host limit using the claim payload.
+export function analysisSlots() {
+  const value = (env as typeof env & { SERVER_ANALYSIS_SLOTS?: () => number }).SERVER_ANALYSIS_SLOTS?.();
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 8 ? value : 1;
+}
+
 export function normalizeLeaseSeconds(value: unknown) {
   const seconds = typeof value === "number" && Number.isInteger(value) ? value : 120;
   return Math.min(300, Math.max(30, seconds));

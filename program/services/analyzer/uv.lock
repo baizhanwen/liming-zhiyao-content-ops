@@ -939,12 +939,21 @@ media = [
     { name = "torch" },
     { name = "torchaudio" },
 ]
+server-cpu = [
+    { name = "av" },
+    { name = "faster-whisper" },
+    { name = "opencv-contrib-python" },
+    { name = "paddleocr" },
+    { name = "paddlepaddle" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "av", marker = "extra == 'media'", specifier = "==16.1.0" },
+    { name = "av", marker = "extra == 'server-cpu'", specifier = "==16.1.0" },
     { name = "cryptography", marker = "extra == 'dev'", specifier = ">=47,<51" },
     { name = "faster-whisper", marker = "extra == 'media'", specifier = ">=1.1,<2" },
+    { name = "faster-whisper", marker = "extra == 'server-cpu'", specifier = ">=1.1,<2" },
     { name = "funasr", marker = "extra == 'media'", specifier = ">=1.4,<2" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "instructor", specifier = ">=1.15,<2" },
@@ -954,8 +963,11 @@ requires-dist = [
     { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'media'", specifier = "==0.4.3" },
     { name = "openai", specifier = ">=2.8,<3" },
     { name = "opencv-contrib-python", marker = "extra == 'media'", specifier = "==4.10.0.84" },
+    { name = "opencv-contrib-python", marker = "extra == 'server-cpu'", specifier = "==4.10.0.84" },
     { name = "paddleocr", marker = "extra == 'media'", specifier = ">=3.7,<4" },
+    { name = "paddleocr", marker = "extra == 'server-cpu'", specifier = ">=3.7,<4" },
     { name = "paddlepaddle", marker = "extra == 'media'", specifier = "==3.2.0" },
+    { name = "paddlepaddle", marker = "extra == 'server-cpu'", specifier = "==3.2.0" },
     { name = "pillow", specifier = ">=10,<13" },
     { name = "pydantic", specifier = ">=2.12,<3" },
     { name = "pypinyin", specifier = "==0.55.0" },
@@ -967,7 +979,7 @@ requires-dist = [
     { name = "torchaudio", marker = "extra == 'media'", specifier = ">=2.11,<2.12" },
     { name = "yt-dlp", specifier = ">=2026.7.4" },
 ]
-provides-extras = ["media", "dev"]
+provides-extras = ["server-cpu", "media", "dev"]
 
 [[package]]
 name = "llvmlite"

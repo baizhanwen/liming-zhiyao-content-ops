@@ -1,9 +1,9 @@
-"""Start one CPU analyzer paired to this server's private installation."""
+"""Start the server's single scheduler and isolated CPU analysis slots."""
 import json
 import os
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 
 def run() -> int:
@@ -42,13 +42,20 @@ def run() -> int:
         "ANALYZER_ASR_DEVICE": "cpu",
         "ANALYZER_ASR_MODEL": "small",
         "ANALYZER_VISION_CONCURRENCY": "1",
+        "ANALYZER_CPU_THREADS": "1",
         "OMP_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "OPENCV_FOR_THREADS_NUM": "1",
     }.items():
         os.environ.setdefault(name, value)
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services" / "analyzer"))
+    package = str(Path(__file__).resolve().parents[1] / "services" / "analyzer")
+    # The subtitle helper is launched with python -m in a release without an
+    # editable install. It must import this same version as the parent.
+    os.environ["PYTHONPATH"] = package
+    sys.path.insert(0, package)
     from liming_analyzer.__main__ import main
-    return main()
+    return main(server=True)
 
 
 if __name__ == "__main__":

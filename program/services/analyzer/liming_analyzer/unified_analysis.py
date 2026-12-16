@@ -336,6 +336,13 @@ def _compatibility_fields(sections: list[dict[str, Any]], raw_findings: Mapping[
 
 
 def _report_revalidation_only(job: Any, existing: Mapping[str, Any], signature: str, protocol: str) -> bool:
+    if (isinstance(job.checkpoint, Mapping) and
+            (job.checkpoint.get("retry_module_keys") or job.checkpoint.get("retry_review_segment_ids")) and
+            (existing.get("source_signature") != signature or existing.get("protocol_version") != protocol)):
+        # Never replace a valid report with a partial one from another source
+        # or silently buy a complete model run for a targeted retry.
+        from .source_errors import CheckpointSourceChanged
+        raise CheckpointSourceChanged()
     enabled = isinstance(job.checkpoint, Mapping) and job.checkpoint.get("report_revalidation_only") is True
     if not enabled:
         return False

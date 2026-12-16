@@ -1,8 +1,9 @@
 """Explicit per-organization Cookie acquisition; all credentials/media synthetic."""
-from dataclasses import replace
 import io
-from pathlib import Path
+import os
 import urllib.error
+from dataclasses import replace
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -96,13 +97,24 @@ def test_cookie_snapshot_missing_never_uses_host_cookie_browser_or_anonymous(tmp
     assert not (tmp_path / "source").exists()
 
 
-def test_cookie_mode_uses_only_current_org_snapshot_and_progress_does_not_leak_on_switch(tmp_path):
+def test_cookie_mode_uses_only_current_org_snapshot_and_progress_does_not_leak_on_switch(tmp_path, monkeypatch):
     client, anonymous, captures, instances, callbacks = Client({"first": "first org", "second": "second org"}), Anonymous(), [], [], []
     host = tmp_path / "host-cookie"; host.write_text("host must never be used")
+    chmod_calls, chmod = [], Path.chmod
+
+    def record_permissions(path, mode, **kwargs):
+        chmod_calls.append((path, mode))
+        return chmod(path, mode, **kwargs)
+
+    monkeypatch.setattr(Path, "chmod", record_permissions)
     def inspect(options):
         assert "cookiesfrombrowser" not in options
         captures.append((options["cookiefile"], Path(options["cookiefile"]).read_text()))
-        assert Path(options["cookiefile"]).stat().st_mode & 0o777 == 0o600
+        snapshot = Path(options["cookiefile"])
+        assert (snapshot, 0o600) in chmod_calls
+        # Windows reports a read-only flag, not Unix group and other bits.
+        if os.name == "posix":
+            assert snapshot.stat().st_mode & 0o777 == 0o600
         options["match_filter"]({"duration": 12, "filesize": 15})
         options["progress_hooks"][0]({"downloaded_bytes": 15})
     def factory():
@@ -209,14 +221,17 @@ def test_invalid_explicit_selection_fails_without_acquiring_credentials(value, t
 
 
 def test_snapshot_client_rejects_anonymous_jobs_before_opening_network(tmp_path):
-    with patch("liming_analyzer.api_client.urllib.request.urlopen", side_effect=AssertionError("network forbidden")):
-        with pytest.raises(ValueError):
-            AnalyzerApiClient("https://example.test", "synthetic", "worker").download_cookie_snapshot(job(), tmp_path / "cookie")
+    with (
+        patch("liming_analyzer.api_client.urllib.request.urlopen", side_effect=AssertionError("network forbidden")),
+        pytest.raises(ValueError),
+    ):
+        AnalyzerApiClient("https://example.test", "synthetic", "worker").download_cookie_snapshot(job(), tmp_path / "cookie")
 
 
 def test_snapshot_client_rejects_truncated_transmission_and_keeps_previous_owned_file(tmp_path):
     class Response:
-        headers = {"Content-Length": "100"}
+        def __init__(self):
+            self.headers = {"Content-Length": "100"}
         def __enter__(self):
             return self
         def __exit__(self, *_args):
@@ -227,9 +242,11 @@ def test_snapshot_client_rejects_truncated_transmission_and_keeps_previous_owned
             self.read_once = True
             return b"synthetic short cookie"
     destination = tmp_path / "cookie"; destination.write_text("previous owned snapshot")
-    with patch("liming_analyzer.api_client.urllib.request.urlopen", return_value=Response()):
-        with pytest.raises(AnalyzerApiError) as error:
-            AnalyzerApiClient("https://example.test", "synthetic", "worker").download_cookie_snapshot(job("cookie"), destination)
+    with (
+        patch("liming_analyzer.api_client.urllib.request.urlopen", return_value=Response()),
+        pytest.raises(AnalyzerApiError) as error,
+    ):
+        AnalyzerApiClient("https://example.test", "synthetic", "worker").download_cookie_snapshot(job("cookie"), destination)
     assert error.value.code == "COOKIE_SNAPSHOT_INCOMPLETE"
     assert destination.read_text() == "previous owned snapshot" and not (tmp_path / "cookie.part").exists()
 
@@ -237,7 +254,9 @@ def test_snapshot_client_rejects_truncated_transmission_and_keeps_previous_owned
 def test_snapshot_http_error_never_replays_private_server_detail(tmp_path):
     secret = b'{"error":{"code":"COOKIE_FAILED","message":"sessionid=private-cookie"}}'
     failure = urllib.error.HTTPError("https://example.test/cookies", 503, "private-cookie", {}, io.BytesIO(secret))
-    with patch("liming_analyzer.api_client.urllib.request.urlopen", side_effect=failure):
-        with pytest.raises(AnalyzerApiError) as error:
-            AnalyzerApiClient("https://example.test", "synthetic", "worker").download_cookie_snapshot(job("cookie"), tmp_path / "cookie")
+    with (
+        patch("liming_analyzer.api_client.urllib.request.urlopen", side_effect=failure),
+        pytest.raises(AnalyzerApiError) as error,
+    ):
+        AnalyzerApiClient("https://example.test", "synthetic", "worker").download_cookie_snapshot(job("cookie"), tmp_path / "cookie")
     assert error.value.code == "COOKIE_DOWNLOAD_FAILED" and "private-cookie" not in str(error.value)
