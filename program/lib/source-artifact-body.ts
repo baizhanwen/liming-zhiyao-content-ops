@@ -111,7 +111,11 @@ export async function hashSourceArtifactBody(request: Request, length: number, m
 export async function storeSourceArtifactBody(request: Request, length: number, bucket: Pick<R2Bucket, "put">,
   key: string, options: R2PutOptions, maximumBytes = SOURCE_ARTIFACT_MAX_BYTES) {
   const body = boundedSourceBody(request, length, maximumBytes), abort = new AbortController();
-  const fixed = new FixedLengthStream(length, { highWaterMark: 64 * 1024 });
+  // Workerd requires an explicitly sized stream for R2. On Node the bounded
+  // reader above already verifies the declared byte count and SHA-256.
+  const fixed = typeof FixedLengthStream === "undefined"
+    ? new TransformStream<Uint8Array, Uint8Array>()
+    : new FixedLengthStream(length, { highWaterMark: 64 * 1024 });
   const stop = (reason: unknown) => {
     abort.abort(reason);
     void fixed.readable.cancel(reason).catch(() => {});

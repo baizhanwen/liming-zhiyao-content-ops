@@ -6,6 +6,7 @@ import { acquireLock, openInstallation, pathsFor } from "./installation.mjs";
 import { databaseStatus } from "./migrations.mjs";
 import { readRelease, root, outDir } from "./release.mjs";
 import { databaseAdapter, transaction } from "./sqlite.mjs";
+import { openMediaStore } from "./media.mjs";
 
 export async function startServer({ home, port }) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid server port");
@@ -25,11 +26,13 @@ export async function startServer({ home, port }) {
   try {
     const installation = openInstallation(paths, migrations);
     sqlite = installation.sqlite;
+    const media = openMediaStore(paths.home, sqlite);
     globalThis[key] = {
       env: Object.freeze({
         ...installation.secrets, DB: databaseAdapter(sqlite), BUILD_ID: buildId,
         SERVER_DATABASE_STATUS: () => databaseStatus(sqlite, migrations),
-        MEDIA_DISABLED: true, DELIVERY_MODE: "1", FIRST_RUN_REQUIRE_SETUP_CODE: "1",
+        MEDIA: media, SERVER_MEDIA_STATUS: media.status,
+        DELIVERY_MODE: "1", FIRST_RUN_REQUIRE_SETUP_CODE: "1",
         LOCAL_DEV_AUTH: "0", TRUST_FORWARDED_IDENTITY: "0",
       }),
       waitUntil(work) {

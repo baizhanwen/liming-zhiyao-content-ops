@@ -1,0 +1,26 @@
+[Unit]
+Description=Liming video analyzer
+After=network.target liming.service
+Requires=liming.service
+PartOf=liming.service
+
+[Service]
+Type=simple
+User=liming
+Group=liming
+WorkingDirectory=/opt/liming/current
+Environment=LIMING_HOME=/var/lib/liming
+Environment=PORT=3000
+Environment=HOME=/var/lib/liming
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/liming/current/services/analyzer/.venv/bin/python server/analyzer.py
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=45s
+UMask=0077
+Nice=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -7,11 +7,28 @@ export const root = fileURLToPath(new URL("../", import.meta.url));
 export const outDir = path.join(root, "dist");
 export const manifestPath = path.join(outDir, "server/liming-release.json");
 
+// Never recurse into virtualenvs, cookies, downloads or the collector's node_modules.
+const analyzer = "services/analyzer/liming_analyzer";
+const analyzerModules = ["", "/douyin_collector", "/douyin_collector/python"].flatMap(suffix => {
+  const dir = analyzer + suffix;
+  return readdirSync(path.join(root, dir), { withFileTypes: true })
+    .filter(item => item.isFile() && /^[a-zA-Z_][a-zA-Z0-9_]*\.py$/.test(item.name))
+    .map(item => dir + "/" + item.name);
+}).sort();
+
 export const runtimeFiles = [
   "package.json", "package-lock.json", "scripts/sync-authorized-knowledge.mjs",
   "resources/delivery/recover-startup-work.sql", "resources/authorized/dbskill/atoms.jsonl",
   "server/start.mjs", "server/manage.mjs", "server/installation.mjs",
-  "server/migrations.mjs", "server/release.mjs", "server/sqlite.mjs",
+  "server/migrations.mjs", "server/release.mjs", "server/sqlite.mjs", "server/media.mjs",
+  "server/analyzer.py", "server/liming-analyzer.service", "server/liming.service",
+  "services/analyzer/pyproject.toml", "services/analyzer/uv.lock", ...analyzerModules,
+  ...["CONTENT_ANALYSIS_CONTRACT.md", "content-report-contract.v1.json", "video-taxonomy.v1.json"]
+    .map(name => analyzer + "/resources/" + name),
+  ...["README.md", "SOURCE.json", "LICENSES/moby-Apache-2.0.txt", "LICENSES/playwright-Apache-2.0.txt",
+    "LICENSES/skill-collect-MIT.txt", "node/capture-douyin.mjs", "node/package.json", "node/package-lock.json",
+    "node/seccomp_playwright_1.64.1.json", "node/seccomp_profile.json"]
+    .map(name => analyzer + "/douyin_collector/" + name),
 ];
 
 export function describeRelease() {

@@ -13,7 +13,7 @@ const archive = path.join(directory, filename);
 // Only ship runtime inputs. No dev settings, SQLite, downloads, cookies or node_modules.
 const result = spawnSync("tar", ["-czf", archive, ...runtimeFiles, "dist/client", "dist/server",
   ...migrations.map(migration => "drizzle/" + migration.name),
-  "server/liming.service", "docs/operations/linux-server.md",
+  "docs/operations/linux-server.md",
 ], { cwd: root, windowsHide: true, stdio: "inherit" });
 if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);

@@ -1,9 +1,9 @@
 // Real production entry and SQLite with an isolated, disposable installation.
 // Never open LIMING_HOME from the caller, .dev.vars or the Windows dev database.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runContentLifecycleChecks } from "../scripts/content-lifecycle-checks.mjs";
@@ -60,6 +60,15 @@ function expect(response, status) {
   return response.data;
 }
 
+function analyzer(mode) {
+  const python = process.env.LIMING_TEST_PYTHON || (process.platform === "win32" ? "python" : "python3");
+  execFileSync(python, ["-B", "server/media-smoke.py", home, app.origin, mode], {
+    cwd: root, encoding: "utf8", timeout: 30000, windowsHide: true,
+    env: { ...process.env, PYTHONPATH: path.join(root, "services/analyzer"), PYTHONUTF8: "1",
+      NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" },
+  });
+}
+
 try {
   manage("init");
   manage("status");
@@ -72,7 +81,7 @@ try {
   assert.equal(health.databaseEngine, "sqlite");
   assert.equal(health.migrationCount, migrations.length);
   assert.equal(health.databaseMigrationVersion + ".sql", migrations.at(-1).name);
-  assert.equal(health.mediaStorage, "unconfigured");
+  assert.equal(health.mediaStorage, "filesystem");
   assert.ok(expect(await http("/api/first-run"), 200).setupRequired);
   expect(await http("/api/auth/session", { headers: {
     "oai-authenticated-user-id": "owner", "oai-authenticated-user-email": "owner@example.invalid",
@@ -113,13 +122,50 @@ try {
   await runContentLifecycleChecks({ db, http, expect, users: { 0: user, 10: unassigned } });
   console.log("PASS account setup, access isolation, concurrent revisions, review and publication");
 
+  const role = { provider: "openai", baseUrl: "https://example.invalid/v1", model: "fixture", apiKey: "isolated-fixture-key" };
+  expect(await http("/api/model-settings", { method: "PUT", user, body: { organizationId: org,
+    roles: { analysisText: role, visualUnderstanding: { ...role, model: "vision-fixture" } } } }), 200);
+  if (process.env.LIMING_ANALYZER_PYTHON) {
+    const idle = spawnSync(process.env.LIMING_ANALYZER_PYTHON, ["-B", "server/analyzer.py", "--once"], {
+      cwd: root, encoding: "utf8", windowsHide: true, timeout: 30000,
+      env: { ...process.env, LIMING_HOME: home, PORT: new URL(app.origin).port, PYTHONUTF8: "1" },
+    });
+    assert.equal(idle.status, 2, idle.error?.message || idle.stderr); // Healthy worker, empty queue.
+    assert.equal(sqlite.prepare("SELECT count(*) n FROM analyzer_workers WHERE status='online'").get().n, 1);
+    console.log("PASS bundled analyzer entrypoint, service authentication and idle polling");
+  }
+  analyzer("start");
+  const clip = readFileSync(path.join(home, "sample.mp4"));
   const form = new FormData();
-  form.append("file", new Blob(["synthetic"], { type: "video/mp4" }), "sample.mp4");
+  form.append("file", new Blob([clip], { type: "video/mp4" }), "sample.mp4");
   const upload = await http("/api/videos/upload", { method: "POST", user, body: form,
     headers: { "x-organization-id": org, "x-project-id": user.project } });
-  assert.equal(expect(upload, 503).error.code, "MEDIA_UNCONFIGURED");
-  assert.equal(sqlite.prepare("SELECT count(*) n FROM analysis_jobs").get().n, 0);
-  assert.equal(sqlite.prepare("SELECT count(*) n FROM media_assets").get().n, 0);
+  const uploadId = expect(upload, 202).video.id;
+  analyzer("upload");
+  const link = await http("/api/videos/from-url", { method: "POST", user, body: {
+    organizationId: org, projectId: user.project, url: "https://www.douyin.com/video/1234567890123456789" } });
+  const linkId = expect(link, 202).video.id;
+  analyzer("url");
+  const media = [uploadId, linkId].map(videoId => "/api/videos/" + videoId + "/media" + scope + "&projectId=" + user.project);
+  const play = (route, range) => fetch(app.origin + route, {
+    headers: { cookie: user.cookie, ...(range && { range }) }, signal: AbortSignal.timeout(10000),
+  });
+  for (const route of media) {
+    expect(await http(route), 401);
+    expect(await http(route, { user: unassigned }), 403);
+    const partial = await play(route, "bytes=15-49");
+    assert.equal(partial.status, 206);
+    assert.equal(partial.headers.get("content-range"), "bytes 15-49/" + clip.length);
+    assert.deepEqual(Buffer.from(await partial.arrayBuffer()), clip.subarray(15, 50));
+    const suffix = await play(route, "bytes=-32");
+    assert.equal(suffix.status, 206);
+    assert.deepEqual(Buffer.from(await suffix.arrayBuffer()), clip.subarray(-32));
+    const invalid = await play(route, "bytes=" + clip.length + "-");
+    assert.equal(invalid.status, 416);
+    assert.equal(invalid.headers.get("content-range"), "bytes */" + clip.length);
+    await invalid.body.cancel();
+  }
+  console.log("PASS upload, collected source replay, analyzer client, keyframes, subtitles, protected range playback");
   await assert.rejects(launch(), /already running/);
   expect(await http("/api/auth/session", { user }), 200);
   await app.stop();
@@ -134,10 +180,27 @@ try {
   assert.equal(expect(await http("/api/projects" + scope, { user }), 200).projects[0].id, user.project);
   sqlite = openDatabase(path.join(home, "workbench.sqlite"));
   assert.equal(sqlite.prepare("SELECT count(*) n FROM content_items WHERE status='published'").get().n, 1);
+  for (const route of media) {
+    const full = await play(route);
+    assert.equal(full.status, 200);
+    assert.equal(full.headers.get("content-type"), "video/mp4");
+    assert.deepEqual(Buffer.from(await full.arrayBuffer()), clip);
+  }
+  assert.equal(sqlite.prepare("SELECT count(*) n FROM video_analyses").get().n, 2);
+  assert.equal(sqlite.prepare("SELECT count(*) n FROM video_transcripts").get().n, 2);
+  for (const kind of ["source_video", "keyframe", "subtitle"]) {
+    assert.equal(sqlite.prepare("SELECT count(*) n FROM media_assets WHERE status='active' AND kind=?").get(kind).n, 2);
+  }
+  const marker = path.join(home, "media", ".store-id");
+  renameSync(marker, marker + ".test");
+  expect(await http("/api/health"), 503);
+  expect(await http("/api/live"), 200);
+  renameSync(marker + ".test", marker);
+  expect(await http("/api/health"), 200);
   sqlite.exec("DELETE FROM server_migrations WHERE position=1");
   expect(await http("/api/health"), 503);
   expect(await http("/api/live"), 200);
-  console.log("PASS media disabled, restart, durable data, readiness and liveness");
+  console.log("PASS restart, durable videos and reports, storage health, readiness and liveness");
 } finally {
   sqlite?.close();
   await app?.stop();

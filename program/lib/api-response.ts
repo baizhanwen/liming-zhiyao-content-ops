@@ -9,6 +9,16 @@ export function mediaUnavailable() {
 }
 
 export function errorResponse(error: unknown) {
+  if (error instanceof Error && "code" in error) {
+    if (error.code === "MEDIA_RANGE" && "size" in error && typeof error.size === "number") {
+      return new Response(null, { status: 416, headers: {
+        "content-range": "bytes */" + error.size, "accept-ranges": "bytes", "cache-control": "private, no-store",
+      } });
+    }
+    if (error.code === "ENOSPC" || error.code === "EDQUOT") {
+      return apiError("MEDIA_DISK_FULL", "服务器磁盘可用空间不足，请联系管理员清理或扩容后重试。", 507);
+    }
+  }
   if (error instanceof Error && "code" in error && error.code === "MEDIA_UNCONFIGURED") {
     return mediaUnavailable();
   }

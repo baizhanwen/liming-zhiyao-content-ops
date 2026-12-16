@@ -31,10 +31,18 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: program/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: astral-sh/setup-uv@v6
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: uv sync --locked --no-install-project --project services/analyzer --python 3.11
       - run: npm ci --no-audit --no-fund
       - run: npm run typecheck
       - run: npm run build
       - run: npm run test:server
+        env:
+          LIMING_ANALYZER_PYTHON: services/analyzer/.venv/bin/python
       - run: node --test tests/analysis-task-progress.test.mjs tests/content-version-lifecycle.test.mjs tests/work-task-progress-api.test.mjs
       - run: npm run server:pack
       - name: Start isolated release with production dependencies only
@@ -53,4 +61,7 @@ jobs:
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:13001/api/health \
-            | node -e 'const h=JSON.parse(require("fs").readFileSync(0)); if(h.databaseEngine!=="sqlite" || !h.migrationCount) process.exit(1)'
+            | node -e 'const h=JSON.parse(require("fs").readFileSync(0)); if(h.databaseEngine!=="sqlite" || !h.migrationCount || h.mediaStorage!=="filesystem") process.exit(1)'
+          test -f "$LIMING_HOME/media/.store-id"
+          test -f server/liming-analyzer.service
+          test -f services/analyzer/liming_analyzer/douyin_collector/node/capture-douyin.mjs

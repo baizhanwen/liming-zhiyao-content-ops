@@ -25,6 +25,12 @@ class InstanceAlreadyRunning(RuntimeError):
 
 
 def installation_root() -> Path:
+    configured = os.environ.get("LIMING_ANALYZER_HOME")
+    if configured:
+        home = Path(configured)
+        if not home.is_absolute() or not home.is_dir():
+            raise RuntimeError("Expected an absolute analyzer data directory")
+        return home.resolve()
     return Path(__file__).resolve().parents[3]
 
 

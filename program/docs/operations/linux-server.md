@@ -5,13 +5,13 @@
 ## 本次开放范围
 
 - 支持首次开通、密码登录、项目与成员权限、选题、写稿、审核、发布记录和方法库。服务端直接通过 `node:sqlite` 读写本机数据库，兼容原业务层的预编译语句和事务接口。正式进程无需 Cloudflare 账号、D1、Wrangler 或 R2。
-- 服务器没有设置媒体存储。需要上传、存取原片或分析视频时会提示存储未配置。此次不搬动开发电脑上的视频，也不默认写入服务器文件系统或 OSS。
+- Web 服务首次启动会自动在 `LIMING_HOME/media` 建立私有媒体目录，保存手工上传的原片、采集回传的原片、关键帧、字幕等文件。SQLite 记录项目、文件索引、转写和分析结果。数据库中的历史字段 `r2_key` 只作为逻辑标识。此版本不接入 OSS，不搬动开发电脑上的视频。
 - 新服务器从空白业务库开始。原 Windows 的测试账号、`.dev.vars`、`.wrangler/state` 和分析服务运行目录完全分开。新库仅预装仓库授权的方法库。不要把开发库直接改名为服务器库。
-- 此包不含 Python 分析服务、媒体模型、外部模型密钥或自动备份。外部模型功能需管理员在设置中单独配置。启用前先确定允许外发的内容。本次没有测量 2 核 2 GB 下的真实业务容量。
+- 包含 Python 分析服务源码、锁文件和 systemd 模板。要实际分析视频，还要按第 4 节安装依赖并启动服务。模型权重、外部模型密钥和自动备份未随包提供。启用外部模型前，先确认允许发送的文本与画面。
 
 ## 1. 在发布机生成版本
 
-建议在干净的 Linux 构建环境完成打包，避免占用小型服务器的内存。使用仓库指定提交、Node.js 24 和 npm。下面命令从仓库根目录开始。已有压缩包可直接看下一节。
+建议在干净的 Linux 构建环境完成打包，避免占用小型服务器的内存。使用仓库指定提交、Node.js 24 和 npm。验收还需要 Python 3.11 与 FFmpeg，默认调用 `python3`，可用 `LIMING_TEST_PYTHON` 指定解释器。下面命令从仓库根目录开始。已有压缩包可直接看下一节。
 
 ```sh
 cd program
@@ -22,7 +22,7 @@ npm run test:server
 npm run server:pack
 ```
 
-输出为 `deliveries/liming-server-<版本>.tar.gz` 和对应的 `.sha256`。版本含 Git 提交及构建摘要。`dirty` 表示构建时工作区有尚未提交的内容。验收使用临时目录、独立端口和模拟业务数据。仓库的 `.github/workflows/linux-server.yml` 可在 Ubuntu 上重复这一流程并启动解压后的包，不包含自动部署。
+输出为 `deliveries/liming-server-<版本>.tar.gz` 和对应的 `.sha256`。版本含 Git 提交及构建摘要。`dirty` 表示构建时工作区有尚未提交的内容。验收使用临时目录、独立端口和 FFmpeg 合成视频。通过真实分析客户端验证原片、关键帧、字幕、重启后播放和权限，采集来源与模型结果使用测试数据。设置 `LIMING_ANALYZER_PYTHON` 为已安装基础依赖的 Python 路径后，还会启动真实分析服务执行一次空队列轮询。仓库的 `.github/workflows/linux-server.yml` 可在 Ubuntu 上重复这一流程并启动解压后的包，不包含自动部署。
 
 `npm run build:worker` 和 `npm run test:lan` 用于 Windows 开发版的 Worker 测试，会重建同一 `dist` 目录，请在独立开发副本中使用。服务器升级始终解压至新目录。
 
@@ -33,6 +33,8 @@ npm run server:pack
 | `/opt/liming/releases/版本号` | 此版本代码、编译结果、锁文件、SQL 迁移和运行依赖 |
 | `/opt/liming/current` | 指向已验收版本的符号链接 |
 | `/var/lib/liming/workbench.sqlite` | 业务数据库，同目录可能出现 `-wal` 和 `-shm` 文件 |
+| `/var/lib/liming/media/` | 原片和分析附件，含索引、`.store-id` 及可选的公司采集 Cookie 快照，需连同数据库备份和恢复 |
+| `/var/lib/liming/model-cache/`、`chromium/`、`.local/analyzer-work/` | 分析模型、采集浏览器和任务临时目录，另预留空间 |
 | `/var/lib/liming/runtime.json` | 模型配置加密密钥、服务令牌和首次开通码摘要。单独保护，丢失时无法用新密钥替代 |
 | `/var/lib/liming/setup-code.txt` | 仅首次开通使用的随机码，开通后可移出服务器 |
 | `/var/lib/liming/process-lock.sqlite` | 单实例锁。进程退出时系统释放锁，保留文件是正常现象 |
@@ -74,11 +76,42 @@ curl -fsS http://127.0.0.1:3000/api/health
 
 再将团队域名通过 HTTPS 反向代理到回环端口。代理应只接收指定域名，保留该域名作为 Host，覆盖 `X-Forwarded-Proto` 为 `https`，将 `X-Forwarded-Host` 设置为指定域名，关闭公共首次开通 POST 入口。保留首次状态 GET 供前端读取。模板中开启了 `VINEXT_TRUST_PROXY=1` 供本机代理使用。服务器始终关闭开发身份和转发身份登录。
 
-## 4. 验收、升级与回退
+## 4. 开启视频分析
 
-- `/api/live` 检查 Web 进程。`/api/health` 核对业务表、迁移历史、校验值与数据库结构，返回实际版本、`databaseEngine=sqlite` 与 `mediaStorage=unconfigured`。检查失败返回 503。启动前发现数据库或版本不匹配会拒绝启动，日志用 `journalctl -u liming -n 100` 查看。
+Web 首次成功启动后，`/api/health` 应显示 `mediaStorage=filesystem`。首次绑定要求媒体目录为空，已有绑定的数据库必须配对原来的媒体目录。不能删除或替换 `.store-id`，也不要通过 Nginx 公开映射 `media`。播放请求经项目权限校验，支持拖动进度条。反向代理需允许上传请求体，例如 Nginx 的 `client_max_body_size 55m`，并透传 `Range`。工作台手工上传单个文件上限 50 MiB，分析服务走回环接口流式回传原片，上限 1 GiB。
+
+选择 Linux x86-64、Python 3.11、uv、FFmpeg（含 ffprobe）和 Node 24，预先安装适配发行版的 Chromium、OpenCV 和 Paddle 运行库。确保 `liming` 账号能执行这些命令。以下命令在已解压的版本目录运行，以 `liming` 身份安装。只装本配置使用的 CPU 识别引擎，省去 FunASR、PyTorch 与对应的大型依赖。虚拟环境按版本独立，模型与 Chromium 缓存放在持久目录。
+
+```sh
+cd /opt/liming/current
+sudo -u liming env HOME=/var/lib/liming sh -eu <<'INSTALL'
+cd services/analyzer
+uv venv --python 3.11 .venv
+uv export --locked --extra media --no-emit-project --python 3.11 \
+  --prune funasr --prune torch --prune torchaudio --output-file requirements-cpu.txt
+uv pip sync --python .venv/bin/python --require-hashes requirements-cpu.txt
+ffmpeg -version | head -1
+ffprobe -version | head -1
+collector=liming_analyzer/douyin_collector/node
+npm --prefix "$collector" ci --omit=dev --no-audit --no-fund
+export PLAYWRIGHT_BROWSERS_PATH=/var/lib/liming/chromium
+npm --prefix "$collector" run install-browser
+INSTALL
+sudo install -m 0644 server/liming-analyzer.service /etc/systemd/system/liming-analyzer.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now liming-analyzer
+sudo systemctl status liming-analyzer --no-pager
+```
+
+两个服务使用相同的 `LIMING_HOME` 和 `PORT`。分析服务只向本机 Web 端口领取任务，从私有 `runtime.json` 读取服务令牌。更换路径或端口时同步调整两个服务模板和安装命令。进入工作台设置，确认分析服务在线，为公司配置结构分析模型及所需的视觉模型。首次使用可能下载语音和 OCR 模型。先分析一条已获授权的短片，再试链接采集，确认能播放原片并查看字幕和报告。可用 `journalctl -u liming-analyzer -n 100` 查看分析日志。
+
+模板默认只启一个分析进程，语音使用 faster-whisper 的 `small` CPU 模型，视觉请求并发为 1。2 核 2 GB 同时运行浏览器、语音、OCR 和 Web 仍可能内存不足。上线前用代表性片长测量内存峰值、耗时和临时磁盘占用。新公司的 200 GiB 配额只是业务上限，磁盘可用空间不足约 256 MiB 时媒体写入会被拦截。监控持久盘空间并提前扩容，系统不会自动删旧视频腾空间。
+
+## 5. 验收、升级与回退
+
+- `/api/live` 检查 Web 进程。`/api/health` 核对业务表、迁移历史、校验值、媒体目录标识、权限和剩余空间，返回实际版本、`databaseEngine=sqlite` 与 `mediaStorage=filesystem`。检查失败返回 503。此接口不代表分析服务或外部模型已就绪。启动时发现版本或数据目录不匹配会拒绝启动，日志用 `journalctl -u liming -n 100` 查看。
 - 试用两个账号，确认未分配成员无法访问目标项目。保存并审核稿件，重启服务后重新登录并检查版本历史。重启会撤销旧会话，把中断的 Web 生成任务标为失败，保留已有稿件和请求记录。
-- 升级时在新目录安装生产依赖，先停服务，确认进程退出。以受限权限备份整份数据目录和匹配的私密配置，另保留旧代码版本。在线只复制主 SQLite 文件可能遗漏 WAL 中的写入。
+- 升级时在新目录安装生产依赖和第 4 节的分析依赖。等待正在分析的任务完成，先停分析服务，再停 Web。以受限权限同时备份数据库、`media` 整个目录（包括隐藏文件）和匹配的私密配置，另保留旧代码版本。在线只复制主 SQLite 文件可能遗漏 WAL 中的写入。
 - 在**新版本目录**里，以同一个 `liming` 账号和 `LIMING_HOME` 执行 `npm run db:server:migrate` 和 `npm run db:server:status`。脚本按完整文件名和 SHA-256 检查历史，只在事务中执行待应用项。重复执行没有新增变更时会报告 `added: 0`。切换 `current` 链接并启动服务，再检查健康接口和业务流程。
 - 迁移失败先查日志和挂载路径。不要删除迁移记录或重新初始化。需要回退已成功迁移的数据库时，先保留故障现场，在隔离目录恢复上一版本数据库和匹配的配置，连同旧代码验收后再切换。恢复点之后的新增数据需要单独处理。
 - 接入真实业务前，再进行一次独立备份恢复演练，配置定时备份和外部告警，测量并发编辑时的内存与保存响应时间。
