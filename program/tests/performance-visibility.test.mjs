@@ -29,3 +29,63 @@ test("cancelled metrics do not skew public totals or their comparison",async t=>
   const f=await fixture(t),hidden=f.publication("cancelled"),active=f.publication("published");f.sqlite.prepare("UPDATE publication_metric_snapshots SET views=900000 WHERE publication_id=? AND views=100").run(hidden);
   const r=await f.analytics();assert.equal(r.summary.views,100);assert.deepEqual(r.contentPerformance.map(row=>row.publicationId),[active]);assert.equal(r.comparison.previous.contentCount,1);
 });
+
+test("content, reviews and publications are each credited once, excluding cancelled reviews", async t => {
+  const f = await fixture(t);
+  const { userId, organizationId } = f.owner;
+  const now = "2026-10-14T12:00:00.000Z";
+  const version = f.sqlite.prepare("SELECT id,content_item_id FROM content_versions").get();
+  const entry = { content_item_id: version.content_item_id, content_version_id: version.id };
+  for (const [index, decision] of ["cancelled", "approved"].entries()) {
+    f.seed("content_reviews", { ...entry, review_stage: "internal", round: index + 1, requested_by: userId,
+      requested_at: now, decided_by: userId, decided_at: now, decision });
+  }
+  f.seed("publication_records", { ...entry, platform: "douyin", status: "published", published_at: now });
+  const kinds = ["content", "review", "publish"];
+  for (const kind of kinds) {
+    for (const day of [16, 15]) f.seed("work_tasks", { task_type: kind, title: kind, target_count: 1, assignee_user_id: userId,
+      starts_at: "2026-10-13T00:00:00.000Z", due_at: "2026-10-" + day + "T00:00:00.000Z", progress_mode: "count" });
+  }
+  const tasks = f.load("lib/work-tasks.ts");
+  const board = await tasks.listWorkTasks(organizationId, userId, true);
+  for (const kind of kinds) {
+    const sameType = board.filter(task => task.task_type === kind).sort((a, b) => a.due_at.localeCompare(b.due_at));
+    assert.deepEqual(sameType.map(task => task.completed_count), [1, 0], kind);
+    assert.ok(sameType.every(task => !("deliveries" in task)));
+  }
+  const report = await f.employee();
+  assert.equal(report.summary.reviewsCompleted, 1);
+  assert.equal(report.summary.publishingActions, 1);
+  assert.equal(report.summary.contentOwned, 1);
+});
+
+test("zero views and a flat cohort cannot manufacture performance awards", async t => {
+  const f = await fixture(t);
+  for (let i = 0; i < 10; i++) f.platform("已通过");
+  const set = (views, likes, count = 10) => f.sqlite.prepare(
+    "UPDATE platform_metric_snapshots SET views=?, likes=? WHERE rowid IN (SELECT rowid FROM platform_metric_snapshots ORDER BY rowid LIMIT ?)"
+  ).run(views, likes, count);
+  async function check(size, viral, high) {
+    const report = await f.employee();
+    assert.equal(report.summary.attributedPublishedWorks, 10);
+    assert.equal(report.benchmark.cohortSize, size);
+    assert.equal(report.summary.viralWorks, viral);
+    assert.equal(report.summary.highPerformingWorks, high);
+  }
+  set(0, 0);
+  await check(0, 0, 0);
+  set(10000, 500, 1);
+  await check(1, 0, 0);
+  set(250, 1);
+  await check(10, 0, 0);
+  set(10000, 500, 3);
+  await check(10, 0, 0);
+  set(250, 1);
+  set(5000, 100, 2);
+  await check(10, 0, 2);
+  set(10000, 500, 1);
+  await check(10, 1, 1);
+  set(250, 0);
+  set(10000, 0, 1);
+  await check(10, 0, 0);
+});

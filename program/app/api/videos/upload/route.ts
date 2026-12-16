@@ -1,8 +1,8 @@
 import { isAnalysisExecutionMode, normalizeNewAnalysisExecutionMode } from "../../../../lib/analysis-execution-mode";
 import { resolveVideoSubmission, newVideoSubmissionStatements } from "../../../../lib/video-submission";
 import { checkNewAnalysisAvailability } from "../../../../lib/analysis-submission-availability";
-import { canWriteProjectAccess, ensureUser, getD1, getMediaBucket, getProjectAccess, sha256Hex } from "../../../../db/runtime";
-import { apiError, errorResponse } from "../../../../lib/api-response";
+import { canWriteProjectAccess, ensureUser, getD1, getMediaBucket, getProjectAccess, mediaStorageDisabled, sha256Hex } from "../../../../db/runtime";
+import { apiError, errorResponse, mediaUnavailable } from "../../../../lib/api-response";
 import { readRequestIdentity } from "../../../../lib/request-auth";
 import { isVisualSamplingLevel, normalizeVisualSamplingLevel } from "../../../../lib/visual-sampling-level";
 import { isVisualAnalysisMode, normalizeNewVisualAnalysisMode } from "../../../../lib/visual-analysis-mode";
@@ -27,6 +27,7 @@ export async function POST(request: Request) {
     if (!organizationId || !projectId) return apiError("PROJECT_SCOPE_REQUIRED", "缺少公司或项目范围。", 400);
     const access = await getProjectAccess(identity.authSubject, organizationId, projectId);
     if (!access || !canWriteProjectAccess(access)) return apiError("WRITE_ACCESS_REQUIRED", "当前角色不能上传分析素材。", 403);
+    if (mediaStorageDisabled) return mediaUnavailable();
     const form = await readBoundedFormData(request, MAX_UPLOAD_BYTES + 64 * 1024, "上传请求过大，单文件最多 50 MB，请重新选择文件后分批提交。"); const file = form.get("file"); const analysisProfile = normalizeAnalysisProfile(form.get("analysisProfile"));
     const requestedVisualMode = form.get("visualAnalysisMode");
     if (requestedVisualMode !== null && !isVisualAnalysisMode(requestedVisualMode)) return apiError("INVALID_VISUAL_ANALYSIS_MODE", "请选择有效的画面分析模式。", 400);

@@ -180,7 +180,14 @@ function TaskSummary({ task }: { task: WorkTask }) {
       <div><span>任务进度</span><strong>{task.progress_percent === null ? "待更新" : task.progress_percent + "%"}</strong></div>
       {task.progress_percent !== null && <progress max={100} value={task.progress_percent} aria-label="任务进度" />}
     </div>
-    {task.task_type !== "custom" && task.project_id && <p className="wpd-counter">系统业务计数 <strong>{task.completed_count} / {task.target_count}</strong></p>}
+    {task.task_type !== "custom" && task.project_id && <div className="wpd-counter">
+      系统业务计数 <strong>{task.completed_count} / {task.target_count}</strong>
+      <details><summary>查看计数规则</summary>
+        同一成果只计一次。任务重叠时，优先计入截止最早且未达标的任务。同一截止时间按创建顺序分配。
+        {task.task_type === "video_analysis" && "视频分析只计已全部完成的首次分析，口播提取、重新分析和导入记录单独处理。"}
+        {task.progress_mode === "manual" && "任务进度以手动汇报为准。"}
+      </details>
+    </div>}
   </section>;
 }
 

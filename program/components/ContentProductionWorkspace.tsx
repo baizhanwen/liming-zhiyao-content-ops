@@ -4,7 +4,8 @@ import { isScopeCancellation } from "../lib/client-scope-request";
 import { useWorkspaceInitialization } from "./useWorkspaceInitialization";
 import { readApiError as readError } from "../lib/client-format";
 
-import { FormEvent, useCallback, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { commitContentEdit, draftKey, readLocalDraft, storeLocalDraft, type DraftFields, type LocalDraft } from "../lib/content-editor";
 import { ArrowRight, WandSparkles } from "lucide-react";
 import { RecordSidebar, RecordSidebarItem } from "./RecordSidebar";
 import { SplitWorkspace } from "./SplitWorkspace";
@@ -113,6 +114,14 @@ export function ContentProductionWorkspace({ initialOrganizationId = "", initial
     const [writingIntent, setWritingIntent] = useState<WritingIntent>("auto");
     const recommendationRequest = useRef(0);
     const editor = useRef<HTMLFormElement>(null);
+    const writing = useRef(false);
+    const [userId, setUserId] = useState("");
+    const [draft, setDraft] = useState<LocalDraft | null>(null);
+    const [draftStatus, setDraftStatus] = useState<"restored" | "cached" | "memory">("cached");
+    const restoreDraft = useCallback((key: string) => {
+        setDraft(readLocalDraft(key));
+        setDraftStatus("restored");
+    }, []);
     const [recommendedBenchmarkIds, setRecommendedBenchmarkIds] = useState<string[]>([]);
     const [recommendationLoading, setRecommendationLoading] = useState(false);
     const [loading, setLoading] = useState(true);
@@ -161,12 +170,15 @@ export function ContentProductionWorkspace({ initialOrganizationId = "", initial
         const contentBody = await contentResponse.json() as {
             coreStrategy: CoreContentStrategy | null;
             items: ContentItem[];
+            currentUserId: string;
             canWrite: boolean;
         };
         setItems(contentBody.items);
         setCoreStrategy(contentBody.coreStrategy ?? null);
         setCanWrite(contentBody.canWrite);
         const preferred = contentBody.items.find((item) => item.id === initialContentId)?.id || contentBody.items.find((item) => item.topic_id === initialTopicId)?.id || contentBody.items[0]?.id || "";
+        setUserId(contentBody.currentUserId);
+        restoreDraft(draftKey(contentBody.currentUserId, orgId, projId, preferred));
         setSelectedId(preferred);
         setWritingIntent("auto");
         if (contentBody.canWrite)
@@ -176,7 +188,7 @@ export function ContentProductionWorkspace({ initialOrganizationId = "", initial
             setSelectedBenchmarkIds([]);
             setRecommendedBenchmarkIds([]);
         }
-    }, [initialContentId, initialTopicId, loadRecommendations]);
+    }, [initialContentId, initialTopicId, loadRecommendations, restoreDraft]);
     const loadProjects = useCallback(async (orgId: string, preferred = "") => {
         const body = await loadClientProjects<Project>(orgId, preferred);
         setProjects(body.projects);
@@ -202,7 +214,89 @@ export function ContentProductionWorkspace({ initialOrganizationId = "", initial
     const usedBenchmarkCount = pack?.citations.filter((citation) => citation.sourceType === "benchmark").length ?? 0;
     const usedMethodKnowledgeCount = pack?.citations.filter((citation) => citation.sourceType === "method_knowledge").length ?? 0;
     const usedHistoricalCopyCount = pack?.citations.filter((citation) => citation.sourceType === "historical_copy").length ?? 0;
+    const storageKey = draftKey(userId, organizationId, projectId, selectedId);
+    const obsoleteDraft = draft && (draft.version !== selected?.current_version || !canEditSelected) ? draft : null;
+    const base = {
+        fullScript: isScaffold ? "" : (pack?.fullScript ?? "").replace(/\r\n?/g, "\n"),
+        shortScript: isScaffold ? "" : (pack?.shortScript ?? "").replace(/\r\n?/g, "\n"),
+        changeSummary: "",
+    };
+    const fields = draft && !obsoleteDraft ? draft : base;
+    const dirty = Boolean(draft && !obsoleteDraft);
+    const readOnly = !canEditSelected || Boolean(busy) || Boolean(obsoleteDraft);
+    useEffect(() => {
+        if (!dirty) return;
+        function warn(event: BeforeUnloadEvent) {
+            event.preventDefault();
+            event.returnValue = true;
+        }
+        function guardLink(event: MouseEvent) {
+            if (draftStatus !== "memory" || !(event.target instanceof Element) || !event.target.closest("a[href]")) return;
+            if (!window.confirm("本地暂存不可用，离开会丢失修改。确定离开吗？")) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+        }
+        window.addEventListener("beforeunload", warn);
+        document.addEventListener("click", guardLink, true);
+        return () => {
+            window.removeEventListener("beforeunload", warn);
+            document.removeEventListener("click", guardLink, true);
+        };
+    }, [dirty, draftStatus]);
+
+    function changed(values: DraftFields) {
+        return values.fullScript !== base.fullScript || values.shortScript !== base.shortScript || values.changeSummary !== "";
+    }
+    function updateDraft(values: DraftFields) {
+        if (!selected) return;
+        const next = changed(values) ? { ...values, version: selected.current_version } : null;
+        setDraft(next);
+        setDraftStatus(storeLocalDraft(storageKey, next) ? "cached" : "memory");
+    }
+    function recoverDraft() {
+        if (!obsoleteDraft || !canEditSelected || !window.confirm("将旧草稿载入编辑框以便修改。保存前请核对当前版本的变更，确定继续吗？")) return;
+        updateDraft(obsoleteDraft);
+        setError("");
+    }
+    function discardDraft() {
+        if (!window.confirm("确定放弃这份未保存的修改，保留当前已保存的版本吗？")) return;
+        updateDraft(base);
+        setError("");
+    }
+    function canSwitch() {
+        if (busy || writing.current) return false;
+        return !dirty || window.confirm(draftStatus === "memory"
+            ? "暂存失败，切换会丢失修改。确定切换吗？"
+            : "修改只暂存在当前标签页，尚未保存为新版本。确定切换吗？");
+    }
+    async function switchWorkspace(orgId: string, projId?: string) {
+        if (!canSwitch()) return;
+        setItems([]);
+        setSelectedId("");
+        setDraft(null);
+        setCanWrite(false);
+        setError("");
+        setBusy("switch");
+        try {
+            if (projId === undefined) {
+                setOrganizationId(orgId);
+                setProjects([]);
+                setProjectId("");
+                await loadProjects(orgId);
+            } else {
+                setProjectId(projId);
+                rememberCurrentScope(orgId, projId);
+                await loadWorkspace(orgId, projId);
+            }
+        } finally { setBusy(""); }
+    }
     async function generateItem(contentId: string) {
+        if (busy || writing.current || obsoleteDraft) return;
+        if (dirty) {
+            setError("正文有未保存的修改，请先保存这一版再生成。");
+            return;
+        }
         const options = { creationMode: template ? "single_benchmark" : "standard", writingIntent,
             benchmarkEntryIds: template ? [template.sourceId] : selectedBenchmarkIds, recommendedBenchmarkIds };
         setBusy(`generate:${contentId}`);
@@ -242,10 +336,7 @@ export function ContentProductionWorkspace({ initialOrganizationId = "", initial
     }
     async function polishVersion() {
         if (!selected || !canEditSelected || !pack || busy) return;
-        if (editor.current && [...editor.current.querySelectorAll("textarea, input")].some(field => {
-            const input = field as HTMLTextAreaElement | HTMLInputElement;
-            return input.value !== input.defaultValue;
-        })) {
+        if (dirty || obsoleteDraft) {
             setError("正文有未保存的修改，请先保存这一版再润色。");
             return;
         }
@@ -262,46 +353,61 @@ export function ContentProductionWorkspace({ initialOrganizationId = "", initial
                 returnContentId: selected.id, returnContentVersion: String(selected.current_version) }));
         } finally { setBusy(""); }
     }
-    async function saveVersion(event: FormEvent<HTMLFormElement>) {
+    function saveVersion(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        if (!selected || !pack)
-            return;
-        setBusy(`save:${selected.id}`);
-        setError("");
-        const form = new FormData(event.currentTarget);
-        const nextPack = { ...pack, ...(isScaffold ? { citations: [{ sourceType: "topic", sourceId: selected.topic_id, quote: `本次创作选题标题：${selected.title}`.slice(0, 80) }] } : {}), fullScript: String(form.get("fullScript") || ""), shortScript: String(form.get("shortScript") || "") };
-        const response = await scopedFetch(`/api/content-items/${selected.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ organizationId, projectId, expectedVersion: selected.current_version, pack: nextPack, changeSummary: form.get("changeSummary") }) });
-        if (!response.ok) {
-            setError(await readError(response));
-            setBusy("");
-            return;
-        }
-        const body = await response.json() as {
-            item: Partial<ContentItem> & {
-                id: string;
-            };
-        };
-        setItems((current) => replaceItem(current, body.item));
-        setBusy("");
+        void writeVersion(false);
     }
-    async function submitForReview(contentId: string) {
-        setBusy(`review:${contentId}`);
+    function submitForReview() {
+        if (isScaffold || !selected || !["draft", "internal_revision"].includes(selected.status)) return;
+        void writeVersion(true);
+    }
+    async function writeVersion(review: boolean) {
+        if (!selected || !pack || readOnly || writing.current || !editor.current) return;
+        writing.current = true;
+        setBusy(`${review ? "review" : "save"}:${selected.id}`);
         setError("");
-        const response = await scopedFetch(`/api/content-items/${contentId}/transition`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ organizationId, projectId, expectedVersion: items.find((item) => item.id === contentId)?.current_version, toStatus: "internal_review", note: "从内容生产提交内部审核" }) });
-        if (!response.ok) {
-            setError(await readError(response));
+        try {
+            // Re-read the actual form on click, including IME or autofill changes.
+            const form = new FormData(editor.current);
+            const values = { fullScript: String(form.get("fullScript") ?? ""), shortScript: String(form.get("shortScript") ?? ""),
+                changeSummary: String(form.get("changeSummary") ?? "") };
+            const needsSave = changed(values);
+            if (needsSave) updateDraft(values);
+            const nextPack: ProductionPack = { ...pack,
+                ...(isScaffold ? { citations: [{ sourceType: "topic" as const, sourceId: selected.topic_id, quote: `本次创作选题标题：${selected.title}`.slice(0, 80) }] } : {}),
+                fullScript: values.fullScript, shortScript: values.shortScript };
+            await commitContentEdit({
+                organizationId, projectId, contentId: selected.id, expectedVersion: selected.current_version, review,
+                save: !review || needsSave ? { pack: nextPack, changeSummary: values.changeSummary } : undefined,
+            }, (saved) => {
+                storeLocalDraft(storageKey, null);
+                setDraft(null);
+                setItems(current => replaceItem(current, saved));
+            });
+            if (review) window.location.assign(`/workflow?view=review&organizationId=${encodeURIComponent(organizationId)}&projectId=${encodeURIComponent(projectId)}&contentId=${encodeURIComponent(selected.id)}`);
+        } catch (reason) {
+            if (!isScopeCancellation(reason)) setError(reason instanceof Error ? reason.message : "操作未完成，请核对当前版本。");
+        } finally {
+            writing.current = false;
             setBusy("");
-            return;
         }
-        window.location.assign(`/workflow?view=review&organizationId=${encodeURIComponent(organizationId)}&projectId=${encodeURIComponent(projectId)}&contentId=${encodeURIComponent(contentId)}`);
     }
     if (loading)
         return <div className="management-state" role="status">正在载入稿件…</div>;
     if (error && organizations.length === 0)
         return <div className="management-state error-state"><strong>暂时无法进入内容生产</strong><p>{error}</p></div>;
-    if (!organizationId || !projectId)
+    if (!organizationId)
         return <div className="empty-panel"><h2>请先创建企业空间</h2><p>每份生产包必须归属于明确的企业空间。</p></div>;
-    return <div className="production-workspace"><div className="management-toolbar production-toolbar"><label>公司<select value={organizationId} onChange={(event) => runScopedAction(async () => { const id = event.target.value; setOrganizationId(id); await loadProjects(id); }, setError)}>{organizations.map((organization) => <option key={organization.id} value={organization.id}>{organization.name}</option>)}</select></label><label>企业空间<select value={projectId} onChange={(event) => runScopedAction(async () => { const id = event.target.value; setProjectId(id); rememberCurrentScope(organizationId, id); await loadWorkspace(organizationId, id); }, setError)}>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label><span>{items.length} 个内容任务</span></div>{error && <div className="inline-alert" role="alert">{error}</div>}
+    return <div className="production-workspace"><div className="management-toolbar production-toolbar">
+      <label>公司<select value={organizationId} disabled={Boolean(busy)} onChange={event => {
+        const id = event.target.value;
+        void runScopedAction(() => switchWorkspace(id), setError);
+      }}>{organizations.map(organization => <option key={organization.id} value={organization.id}>{organization.name}</option>)}</select></label>
+      <label>企业空间<select value={projectId} disabled={Boolean(busy)} onChange={event => {
+        const id = event.target.value;
+        void runScopedAction(() => switchWorkspace(organizationId, id), setError);
+      }}>{projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
+      <span>{items.length} 个内容任务</span></div>{error && <div className="inline-alert" role="alert">{error}</div>}
     <SplitWorkspace className="production-layout record-sidebar-layout">
       <RecordSidebar
         title="稿件列表"
@@ -313,10 +419,13 @@ export function ContentProductionWorkspace({ initialOrganizationId = "", initial
             key={item.id}
             title={item.title}
             selected={selectedId === item.id}
+            disabled={Boolean(busy)}
             version={item.current_version}
             status={contentStatusLabels[item.status as ContentStatus] || item.status}
             meta={item.generation_mode === "ai" ? "AI 生产包" : item.rewrite_workspace_id ? `源自改写 v${item.rewrite_version}` : item.generation_mode === "manual" ? "人工修订" : "待生成口播稿"}
             onSelect={() => {
+              if (item.id === selectedId || !canSwitch()) return;
+              restoreDraft(draftKey(userId, organizationId, projectId, item.id));
               setSelectedId(item.id);
               setWritingIntent("auto");
               setError("");
@@ -329,7 +438,22 @@ export function ContentProductionWorkspace({ initialOrganizationId = "", initial
           <div className="studio-origin-links">
             {rewriteLink && <Link href={rewriteLink}>查看来源改写 v{selected.rewrite_version} →</Link>}
             {reference ? <Link href={`/analysis/${encodeURIComponent(reference.videoId)}?${new URLSearchParams({ organizationId, projectId, analysisId: reference.analysisId })}`}>查看参考视频 →</Link> : topicLink && <Link href={topicLink}>查看来源灵感 →</Link>}
-          </div></div><div className="generation-actions">{canEditSelected && referenceLink && <a className="primary-button" href={referenceLink}>{isScaffold ? "继续生成文案" : "按参考结构生成新版本"}</a>}{canEditSelected && !referenceLink && <><button type="button" disabled={Boolean(busy) || recommendationLoading} onClick={() => void runScopedAction(() => generateItem(selected.id), setError).finally(() => setBusy(""))}>{busy === `generate:${selected.id}` ? "生成中…" : isScaffold ? "生成口播稿" : "AI 生成新版本"}</button></>}{canEditSelected && (selected.status === "draft" || selected.status === "internal_revision") ? <button className="submit-review" type="button" disabled={Boolean(busy) || isScaffold} onClick={() => void submitForReview(selected.id)}>{busy === `review:${selected.id}` ? "提交中…" : "提交审核 →"}</button> : <a href={`/workflow?view=review&organizationId=${encodeURIComponent(organizationId)}&projectId=${encodeURIComponent(projectId)}&contentId=${encodeURIComponent(selected.id)}`}>查看审核 →</a>}</div></div>
+          </div></div><div className="generation-actions">
+            {canEditSelected && referenceLink && <a className="primary-button" href={referenceLink} onClick={event => {
+                if (busy || draft) {
+                    event.preventDefault();
+                    if (draft) setError("请先处理未保存的修改再生成新版本。");
+                }
+            }}>{isScaffold ? "继续生成文案" : "按参考结构生成新版本"}</a>}
+            {canEditSelected && !referenceLink && <button type="button" disabled={readOnly || recommendationLoading}
+                onClick={() => void runScopedAction(() => generateItem(selected.id), setError)}>
+              {busy === `generate:${selected.id}` ? "生成中…" : isScaffold ? "生成口播稿" : "AI 生成新版本"}
+            </button>}
+            {canEditSelected && (selected.status === "draft" || selected.status === "internal_revision") ?
+              <button className="submit-review" type="button" disabled={readOnly || isScaffold} onClick={submitForReview}>
+                {busy === `review:${selected.id}` ? "提交中…" : dirty ? "保存并提交审核 →" : "提交审核 →"}
+              </button> : <a href={`/workflow?view=review&organizationId=${encodeURIComponent(organizationId)}&projectId=${encodeURIComponent(projectId)}&contentId=${encodeURIComponent(selected.id)}`}>查看审核 →</a>}
+          </div></div>
         {canEditSelected && ["internal_review", "client_review", "publish_ready"].includes(selected.status) && <div className="production-generation-status" role="status"><strong>修改后需要重新审核</strong><p>保存或重新生成会创建新版本，稿件回到内部修改；请重新提交审核后再登记发布。</p></div>}
         {canWrite && !canEditSelected && <div className="production-generation-status" role="status"><strong>当前稿件已锁定</strong><p>已发布、已复盘或已归档的稿件供查看，发布记录始终保留登记时的版本。</p></div>}
         {!referenceLink && <section className="production-generation-settings" aria-label="创作设置">
@@ -351,19 +475,46 @@ export function ContentProductionWorkspace({ initialOrganizationId = "", initial
         {pack.benchmarkRewrite && <BenchmarkRewriteComparison report={pack.benchmarkRewrite}/>}
         {isScaffold && <div className="production-generation-status" role="status"><strong>{busy === `generate:${selected.id}` ? "正在生成完整口播稿…" : "这份内容尚未生成口播稿"}</strong><p>{selected.latest_generation_status === "failed" ? `上次生成未成功：${selected.latest_generation_error || "请重新生成。"} 下方留空，生成成功后会显示完整稿件。` : referenceLink ? "参考结构与选材已保存，可以继续确认材料并生成。" : "可以继续生成这份旧稿，或在下方编辑正文并保存。"}</p></div>}
         {!isScaffold && selected.latest_generation_status === "failed" && <div className="inline-alert" role="alert">最近一次生成未成功：{selected.latest_generation_error} 当前显示的是已保存的 v{selected.current_version}，没有被失败结果覆盖。</div>}
+        {obsoleteDraft && <div className="production-generation-status production-draft-recovery" role="alert">
+          <strong>发现基于 v{obsoleteDraft.version} 的未保存草稿</strong>
+          <p>当前稿件已更新或锁定。请核对暂存内容，旧草稿不会自动覆盖当前版本。</p>
+          <details><summary>查看暂存内容</summary>
+            <label>完整口播稿<textarea readOnly value={obsoleteDraft.fullScript} rows={8} /></label>
+            <label>精简版<textarea readOnly value={obsoleteDraft.shortScript} rows={4} /></label>
+            <p>修改说明 {obsoleteDraft.changeSummary || "无"}</p>
+          </details>
+          {canEditSelected && <button type="button" onClick={recoverDraft}>载入草稿继续编辑</button>}
+          <button type="button" onClick={discardDraft}>放弃暂存草稿</button>
+        </div>}
         <form ref={editor} key={`${selected.id}:${selected.current_version}`} className="production-form" onSubmit={saveVersion}><section>
           <div className="production-script-heading">
             <label htmlFor="production-full-script">完整口播稿</label>
             {canEditSelected && !isScaffold && pack.fullScript.trim().length >= 20 && (
-              <button type="button" className="primary-button production-polish-button" disabled={Boolean(busy)} aria-busy={busy === "polish"} onClick={() => void runScopedAction(polishVersion, setError)}>
+              <button type="button" className="primary-button production-polish-button" disabled={readOnly} aria-busy={busy === "polish"} onClick={() => void runScopedAction(polishVersion, setError)}>
                 <WandSparkles size={16} aria-hidden="true" />
                 {busy === "polish" ? "正在打开…" : "润色这版"}
               </button>
             )}
           </div>
-          <textarea id="production-full-script" name="fullScript" rows={16} defaultValue={isScaffold ? "" : pack.fullScript} placeholder="生成成功后，完整口播稿会显示在这里；也可以手动写稿。" readOnly={!canEditSelected || Boolean(busy)}/>
+          {canEditSelected && !obsoleteDraft && <div className="production-draft-status" role="status">
+            {dirty ? <>
+              <span>{draftStatus === "memory" ? "暂存失败，离开前请保存新版本。" :
+                draftStatus === "restored" ? "已恢复本标签页的未保存修改，关闭前请保存。" : "修改仅暂存在本标签页，关闭前请保存。"}</span>
+              <button type="button" disabled={Boolean(busy)} onClick={discardDraft}>放弃修改</button>
+            </> : <span>当前为已保存版本 v{selected.current_version}</span>}
+          </div>}
+          <textarea id="production-full-script" name="fullScript" rows={16} value={fields.fullScript}
+            onChange={event => updateDraft({ ...fields, fullScript: event.target.value })}
+            placeholder="生成成功后，完整口播稿会显示在这里；也可以手动写稿。" readOnly={readOnly}/>
           {!isScaffold && !isReferenceCreationReport(reference) && !!pack.storyboard?.length && <DraftStoryboard shots={pack.storyboard} />}
-          <label>精简版<textarea name="shortScript" rows={7} defaultValue={isScaffold ? "" : pack.shortScript} placeholder="填写或生成精简版口播稿" readOnly={!canEditSelected || Boolean(busy)}/></label>{canEditSelected && <div className="save-version"><input name="changeSummary" maxLength={500} placeholder="本次修改说明（可选）"/><button disabled={Boolean(busy)}>{busy === `save:${selected.id}` ? "保存中…" : "保存为新版本"}</button></div>}</section>
+          <label>精简版<textarea name="shortScript" rows={7} value={fields.shortScript}
+            onChange={event => updateDraft({ ...fields, shortScript: event.target.value })}
+            placeholder="填写或生成精简版口播稿" readOnly={readOnly}/></label>
+          {canEditSelected && <div className="save-version">
+            <input name="changeSummary" maxLength={500} placeholder="本次修改说明（可选）" value={fields.changeSummary}
+                onChange={event => updateDraft({ ...fields, changeSummary: event.target.value })} readOnly={readOnly}/>
+            <button disabled={readOnly}>{busy === `save:${selected.id}` ? "保存中…" : "保存为新版本"}</button>
+          </div>}</section>
         </form></> : <div className="production-empty"><h2>开始创作稿件</h2><p>点上方「创作文案」，先选一条参考视频。</p></div>}</main>
     </SplitWorkspace>
   </div>;

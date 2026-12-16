@@ -1,5 +1,7 @@
 # 利明智耀内容运营工作台
 
+阿里云 Linux 单机部署请看 [自管 SQLite 服务器部署与升级](program/docs/operations/linux-server.md)。Windows 开发入口沿用下方说明，两套环境的账号、数据库和配置相互独立。
+
 [下载最新 Windows 完整版](https://github.com/baizhanwen/liming-zhiyao-content-ops/releases/latest)
 
 在 Release 的 Assets 中下载 `LimingZhiyao-Windows-Full.zip`。默认包含当前完整开发版功能和 4,176 条方法原子，无需激活码。首次打开时创建公司和管理员账号，之后用邮箱、密码登录；模型服务的 API Key 由使用者在设置中填写。

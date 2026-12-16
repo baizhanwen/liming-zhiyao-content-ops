@@ -24,6 +24,7 @@ test("multiple FFmpeg installations resolve to one executable for automatic and 
   }
   const script = `
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 . (Join-Path $env:MEDIA_TEST_ROOT 'scripts/analyzer-media-runtime.ps1')
 $env:Path = $env:MEDIA_TEST_PATH
 Remove-Item Env:ANALYZER_FFMPEG, Env:ANALYZER_FFPROBE -ErrorAction SilentlyContinue

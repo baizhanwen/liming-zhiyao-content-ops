@@ -25,7 +25,7 @@ assert.equal(snapshot.candidates?.length ?? 0, 0, "Private method cards must not
 const portIndex = process.argv.indexOf("--port"), port = portIndex < 0 ? 0 : Number(process.argv[portIndex + 1]);
 assert.ok(Number.isInteger(port) && port >= 0 && port <= 65535, "Invalid loopback port");
 const server = path.join(root, "dist/server");
-assert.ok(existsSync(path.join(server, "index.js")), "Build the current app with npm run build first");
+assert.ok(existsSync(path.join(server, "wrangler.json")), "Build the Worker with npm run build:worker first");
 const config = JSON.parse(readFileSync(path.join(server, "wrangler.json"), "utf8"));
 const modules = ["index.js", ...readdirSync(server, { recursive: true }).filter(name => name !== "index.js" && /\.m?js$/u.test(name))];
 const runDir = path.join(root, ".local", `ec-acceptance-preview-${Date.now().toString(36)}`);

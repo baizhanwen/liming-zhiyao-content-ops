@@ -45,7 +45,7 @@ export async function GET(request: Request) {
       db.prepare("SELECT id, content_item_id, content_version_id, citation_type, citation_id, quote FROM content_citations WHERE organization_id = ? AND project_id = ? ORDER BY created_at DESC LIMIT 1000").bind(organizationId, projectId).all(),
       readCoreContentStrategy(db, { organizationId, projectId }),
     ]);
-    return Response.json({ items: items.results, citations: citations.results, coreStrategy, canWrite: canWriteProjectAccess(access) });
+    return Response.json({ items: items.results, citations: citations.results, coreStrategy, currentUserId: access.userId, canWrite: canWriteProjectAccess(access) });
   } catch (error) { return errorResponse(error); }
 }
 

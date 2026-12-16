@@ -15,12 +15,16 @@ export function getD1() {
 }
 
 type MediaRuntimeEnv = typeof env & {
+  MEDIA_DISABLED?: boolean;
   MEDIA?: R2Bucket;
   MEDIA_LEGACY?: R2Bucket;
 };
 
+export const mediaStorageDisabled = (env as MediaRuntimeEnv).MEDIA_DISABLED === true;
+
 export function getMediaBucket() {
   const runtimeEnv = env as MediaRuntimeEnv;
+  if (mediaStorageDisabled) throw Object.assign(new Error("Media storage is disabled"), { code: "MEDIA_UNCONFIGURED" });
   if (!runtimeEnv.MEDIA) throw new Error("R2 binding MEDIA is unavailable");
   return runtimeEnv.MEDIA;
 }

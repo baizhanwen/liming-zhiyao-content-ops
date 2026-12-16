@@ -1,5 +1,6 @@
 import vinext from "vinext";
 import { defineConfig } from "vite";
+import { fileURLToPath } from "node:url";
 import hostingConfig from "./.openai/hosting.json";
 import { sites } from "./build/sites-vite-plugin";
 import { analyzerEnvironmentBridge } from "./build/analyzer-environment-plugin";
@@ -54,7 +55,17 @@ const localBindingConfig = {
   ...(lanMode || lanAccessOrigin ? { vars: { LAN_MODE: lanMode ? "1" : "0", LAN_ACCESS_ORIGIN: lanAccessOrigin } } : {}),
 };
 
-export default defineConfig(async () => {
+export default defineConfig(async ({ command }) => {
+  // Server builds use the native Node entry and never start a Worker emulator.
+  if (command === "build" && process.env.LIMING_SERVER_BUILD === "1") {
+    return {
+      resolve: {
+        alias: { "cloudflare:workers": fileURLToPath(new URL("./server/bindings.mjs", import.meta.url)) },
+      },
+      plugins: [httpNavigation(), vinext()],
+    };
+  }
+
   // Keep Wrangler and Miniflare state project-local. These are non-secret tool
   // settings; application environment belongs in ignored `.env*` files.
   process.env.WRANGLER_WRITE_LOGS ??= "false";

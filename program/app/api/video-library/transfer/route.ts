@@ -4,8 +4,8 @@ import { readVisualSamplingLevel } from "../../../../lib/visual-sampling-level";
 import { normalizeVisualAnalysisMode } from "../../../../lib/visual-analysis-mode";
 import { MATERIAL_MAX_ENTRIES as MAX_ENTRIES, MATERIAL_MAX_ASSETS_PER_ENTRY as MAX_ASSETS_PER_ENTRY, MATERIAL_MAX_MEDIA_BYTES as MAX_IMPORT_BYTES, MATERIAL_MAX_MANIFEST_BYTES } from "../../../../lib/material-transfer-limits";
 import { assertJsonByteBudget, JsonByteBudgetExceededError } from "../../../../lib/json-byte-budget";
-import { canManageOrganizationVideoLibrary, canWriteProjectAccess, ensureUser, getD1, getMediaBucket, getOrganizationAccess, getProjectAccess, sha256Hex } from "../../../../db/runtime";
-import { apiError, errorResponse } from "../../../../lib/api-response";
+import { canManageOrganizationVideoLibrary, canWriteProjectAccess, ensureUser, getD1, getMediaBucket, getOrganizationAccess, getProjectAccess, mediaStorageDisabled, sha256Hex } from "../../../../db/runtime";
+import { apiError, errorResponse, mediaUnavailable } from "../../../../lib/api-response";
 import { readRequestIdentity } from "../../../../lib/request-auth";
 import { createProjectWriteAssertion, ProjectWriteAccessChangedError, projectWriteAccessCondition, projectWriteAccessBindings } from "../../../../lib/project-write-access";
 import { readBoundedFormData, RequestBodyError } from "../../../../lib/bounded-request-body";
@@ -295,6 +295,7 @@ export async function POST(request: Request) {
   };
   try {
     if (!await readRequestIdentity(request)) return apiError("AUTH_REQUIRED", "请先登录后再迁移素材中心。", 401);
+    if (mediaStorageDisabled) return mediaUnavailable();
     const form = await readBoundedFormData(request, MAX_IMPORT_BYTES + MATERIAL_MAX_MANIFEST_BYTES + 1024 * 1024, "迁移请求过大，请分批导入；媒体合计最多 750 MiB，清单最多 20000000 字节。"); const organizationId = cleanText(form.get("organizationId"), 100, true)?.trim(); const projectId = cleanText(form.get("projectId"), 100, true)?.trim(); const manifestText = cleanText(form.get("manifest"), 20_000_000, true);
     if (!organizationId || !projectId || !manifestText) return apiError("IMPORT_SCOPE_REQUIRED", "缺少公司、目标项目或素材包清单。", 400);
     const authorization = await requireLibraryManager(request, organizationId); if (authorization.response) return authorization.response;

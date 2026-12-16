@@ -138,6 +138,32 @@
   margin-bottom: 8px;
 }
 .production-script-heading > label { margin: 0; }
+.production-draft-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 30px;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.production-draft-status button,
+.production-draft-recovery button {
+  border: 0;
+  padding: 6px;
+  background: transparent;
+  color: var(--brand-deep);
+  white-space: nowrap;
+  cursor: pointer;
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.production-draft-recovery details { margin: 10px 0; font-size: 13px; }
+.production-draft-recovery summary { cursor: pointer; }
+.production-draft-recovery label { display: grid; gap: 6px; margin-top: 10px; }
+.production-draft-recovery textarea { width: 100%; padding: 8px; font: inherit; resize: vertical; }
 .production-form textarea[name="fullScript"] { display: block; margin-bottom: 18px; }
 .production-script-heading .production-polish-button {
   display: inline-flex;

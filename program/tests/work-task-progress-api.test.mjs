@@ -44,6 +44,64 @@ async function expectResponse(promise, status) {
   return data;
 }
 
+test("overlapping tasks share deliveries once across board, detail, summary and employee report", async t => {
+  const { f, org, owner, project, first, context, add, create, get, list } = await setup(t);
+  const task = { taskType: "video_analysis", targetCount: 1 };
+  const { workTask: late } = await expectResponse(create(task), 201);
+  const { workTask: early } = await expectResponse(create({ ...task, dueAt: "2098-01-01T00:00:00.000Z" }), 201);
+  const { readWorkTaskSummary, listWorkTasks } = f.load("lib/work-tasks.ts");
+  const sample = { ...context, created_by: first, project_id: project };
+  function job(key, video = crypto.randomUUID(), status = "completed") {
+    if (!f.sqlite.prepare("SELECT id FROM videos WHERE id=?").get(video)) {
+      add("videos", { ...sample, id: video, platform: "upload", source_type: "upload", title: "测试.mp4" });
+    }
+    const time = "2030-01-01T00:00:00.000Z";
+    add("analysis_jobs", { ...sample, id: crypto.randomUUID(), video_id: video, source_type: "upload",
+      source_ref: "synthetic", idempotency_key: key, status, created_at: time, completed_at: time });
+    return video;
+  }
+  const video = job("transcript:one");
+  job("material-import:two", video);
+  job("reanalyze:three", video);
+  job("manual:four", video);
+  job("partial-video", undefined, "partial");
+  assert.deepEqual((await expectResponse(list(), 200)).workTasks.map(row => row.completed_count), [0, 0]);
+  job("first-video", video);
+  const board = await expectResponse(list(), 200);
+  assert.deepEqual(board.workTasks.map(row => [row.completed_count, row.workflow_status]), [[1, "pending"], [0, "pending"]]);
+  assert.equal((await expectResponse(get(late.id), 200)).workTask.completed_count, 0);
+  assert.equal((await expectResponse(get(early.id), 200)).workTask.completed_count, 1);
+  f.sqlite.exec("UPDATE work_tasks SET progress_mode='count'");
+  f.identity.userId = first;
+  assert.equal((await listWorkTasks(org, first, false, 1))[0].id, late.id);
+  assert.equal((await readWorkTaskSummary(org, owner.userId, true)).openWorkTasks, 1);
+  assert.equal((await expectResponse(get(late.id), 200)).workTask.workflow_status, "pending");
+  job("second-video");
+  assert.deepEqual((await expectResponse(list(), 200)).workTasks.map(row => row.completed_count), [1, 1]);
+  assert.equal((await readWorkTaskSummary(org, first, false)).openWorkTasks, 0);
+  const report = await f.load("lib/employee-work-report.ts").loadEmployeeWorkReport(f.db, {
+    organizationId: org, projectId: project, employeeUserId: first, employeeName: "测试", periodStart: "2030-01-01", periodEnd: "2030-01-01"
+  });
+  assert.equal(report.summary.analysesStarted, 3);
+  assert.equal(report.summary.analysesCompleted, 2);
+  assert.equal(report.summary.analysesPartial, 1);
+  assert.equal(report.summary.transcriptsCompleted, 1);
+  assert.equal(report.summary.reanalysesCompleted, 2);
+  assert.deepEqual(report.details.analyses, { shown: 3, total: 3 });
+});
+
+test("a cancelled task cannot take a topic from another assignment", async t => {
+  const { f, project, first, context, add, create, list } = await setup(t);
+  const { workTask: one } = await expectResponse(create({ dueAt: "2098-01-01T00:00:00.000Z" }), 201);
+  const { workTask: two } = await expectResponse(create(), 201);
+  add("topic_ideas", { ...context, project_id: project, created_by: first, id: crypto.randomUUID(), title: "同一选题",
+    source_type: "manual", created_at: "2030-01-01T00:00:00.000Z" });
+  const counts = async () => Object.fromEntries((await expectResponse(list(), 200)).workTasks.map(row => [row.id, row.completed_count]));
+  assert.deepEqual(await counts(), { [one.id]: 1, [two.id]: 0 });
+  f.sqlite.prepare("UPDATE work_tasks SET status='cancelled' WHERE id=?").run(one.id);
+  assert.deepEqual(await counts(), { [one.id]: 0, [two.id]: 1 });
+});
+
 test("work board creates parallel assignments and retries exactly once within the authenticated organization", async t => {
   const { f, body, org, first, second, project, create, list, get, patch } = await setup(t);
   const args = { requestId: crypto.randomUUID() };

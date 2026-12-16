@@ -76,6 +76,6 @@ export async function POST(request: Request, context: { params: Promise<{ conten
         ...(toStatus==="published"?[item.version_id,organizationId,projectId]:[]),...(reviewRound!==null?[contentId,reviewRound]:[])],mutate,
     });
     if(!committed)return apiError("CONTENT_STATE_CHANGED","稿件、审核或状态已被其他操作更新，本次未保存，请刷新核对后再操作。",409);
-    return Response.json({ item: { id: contentId, status: toStatus, updated_at: now }, memoryCandidate });
+    return Response.json({ item: { id: contentId, status: toStatus, current_version: item.current_version, updated_at: now }, memoryCandidate });
   } catch (error) { return errorResponse(error); }
 }

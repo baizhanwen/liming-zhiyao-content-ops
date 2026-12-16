@@ -4,7 +4,14 @@ export function apiError(code: string, message: string, status: number, details?
   return Response.json({ error: { code, message, ...details } }, { status });
 }
 
+export function mediaUnavailable() {
+  return apiError("MEDIA_UNCONFIGURED", "服务器暂未配置媒体存储，当前无法存取视频和附件。", 503);
+}
+
 export function errorResponse(error: unknown) {
+  if (error instanceof Error && "code" in error && error.code === "MEDIA_UNCONFIGURED") {
+    return mediaUnavailable();
+  }
   if (error instanceof ProjectWriteAccessChangedError) return apiError(error.code, error.message, 403);
   const message = error instanceof Error ? error.message : "Unexpected error";
   if (error instanceof Error && "code" in error && error.code === "CONTENT_OPERATION_STATUS_UNKNOWN") return apiError(error.code, error.message, 503);

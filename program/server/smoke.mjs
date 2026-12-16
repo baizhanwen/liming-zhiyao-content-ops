@@ -1,0 +1,147 @@
+// Real production entry and SQLite with an isolated, disposable installation.
+// Never open LIMING_HOME from the caller, .dev.vars or the Windows dev database.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { runContentLifecycleChecks } from "../scripts/content-lifecycle-checks.mjs";
+import { databaseAdapter, openDatabase } from "./sqlite.mjs";
+import { readRelease, root } from "./release.mjs";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+
+const base = realpathSync(tmpdir());
+const home = mkdtempSync(path.join(base, "liming-server-smoke-"));
+const manage = action => execFileSync(process.execPath, ["server/manage.mjs", action], {
+  env: { ...process.env, LIMING_HOME: home }, cwd: root, windowsHide: true, encoding: "utf8",
+});
+const { migrations, buildId } = readRelease();
+let app, sqlite;
+
+// Use a fresh Node process on each start, just as systemd does. The server
+// entry and its lazy route modules are singletons for a process lifetime.
+async function launch() {
+  const child = spawn(process.execPath, ["server/start.mjs", "--port", "0"], {
+    cwd: root, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, LIMING_HOME: home, LOCAL_DEV_AUTH: "1", TRUST_FORWARDED_IDENTITY: "1" },
+  });
+  const closed = once(child, "close");
+  const timer = setTimeout(() => child.kill(), 20000);
+  let message = "";
+  child.stderr.on("data", bytes => { message = (message + bytes).slice(-2000); });
+  for await (const line of createInterface({ input: child.stdout })) {
+    const match = line.match(/^Liming server ready (http:\/\/127\.0\.0\.1:\d+) /);
+    if (!match) continue;
+    clearTimeout(timer);
+    return { origin: match[1], async stop() { child.kill(); await closed; } };
+  }
+  clearTimeout(timer);
+  await closed;
+  throw new Error("Server exited before readiness. " + message);
+}
+
+async function http(route, { user, method = "GET", body, headers = {} } = {}) {
+  const outgoing = new Headers(headers);
+  if (user?.cookie) outgoing.set("cookie", user.cookie);
+  if (body && !(body instanceof FormData)) {
+    outgoing.set("content-type", "application/json");
+    body = JSON.stringify(body);
+  }
+  const response = await fetch(app.origin + route, {
+    method, headers: outgoing, body, redirect: "error", signal: AbortSignal.timeout(15000),
+  });
+  const data = await response.json();
+  return { status: response.status, data, headers: response.headers, route };
+}
+function expect(response, status) {
+  assert.equal(response.status, status, response.route + " " + JSON.stringify(response.data?.error));
+  return response.data;
+}
+
+try {
+  manage("init");
+  manage("status");
+  assert.match(manage("migrate"), /added: 0/);
+  const setupCode = readFileSync(path.join(home, "setup-code.txt"), "utf8").trim();
+  app = await launch();
+  assert.equal((await fetch(app.origin + "/")).status, 200);
+  const health = expect(await http("/api/health"), 200);
+  assert.equal(health.buildId, buildId);
+  assert.equal(health.databaseEngine, "sqlite");
+  assert.equal(health.migrationCount, migrations.length);
+  assert.equal(health.databaseMigrationVersion + ".sql", migrations.at(-1).name);
+  assert.equal(health.mediaStorage, "unconfigured");
+  assert.ok(expect(await http("/api/first-run"), 200).setupRequired);
+  expect(await http("/api/auth/session", { headers: {
+    "oai-authenticated-user-id": "owner", "oai-authenticated-user-email": "owner@example.invalid",
+  } }), 401);
+  const password = randomBytes(20).toString("hex");
+  const email = "server-admin@example.invalid";
+  const body = { companyName: "隔离验收公司", administratorName: "测试管理员", email, password, confirmation: password, setupCode };
+  expect(await http("/api/first-run", { method: "POST", body: { ...body, setupCode: "wrong" } }), 403);
+  const setups = await Promise.all([1, 2].map(() => http("/api/first-run", { method: "POST", body })));
+  assert.deepEqual(setups.map(row => row.status).sort(), [201, 409]);
+  const { organizationId: org, userId: id } = setups.find(row => row.status === 201).data.installation;
+  async function login(account) {
+    const reply = await http("/api/auth/session", { method: "POST", body: { email: account, password } });
+    expect(reply, 200);
+    const cookie = reply.headers.get("set-cookie").split(";")[0];
+    assert.match(cookie, /^liming_session=/);
+    return cookie;
+  }
+  const user = { org, id, cookie: await login(email) };
+  user.project = expect(await http("/api/projects", { method: "POST", user, body: { organizationId: org, name: "验收空间" } }), 201).project.id;
+  const scope = "?organizationId=" + org;
+  expect(await http("/api/dashboard" + scope, { user }), 200);
+  sqlite = openDatabase(path.join(home, "workbench.sqlite"));
+  const db = databaseAdapter(sqlite);
+  assert.equal(sqlite.prepare("SELECT count(*) n FROM authorized_knowledge_atoms").get().n, 4176);
+  const other = "unassigned@example.invalid";
+  await db.batch([
+    db.prepare(`INSERT INTO users(id,auth_subject,email,display_name,status,created_at,updated_at)
+      SELECT 'other','local:other',?,'隔离成员','active',created_at,updated_at FROM users WHERE id=?`).bind(other, id),
+    db.prepare(`INSERT INTO local_credentials(user_id,password_salt,password_hash,iterations,created_at,updated_at)
+      SELECT 'other',password_salt,password_hash,iterations,created_at,updated_at FROM local_credentials WHERE user_id=?`).bind(id),
+    db.prepare(`INSERT INTO organization_members(id,organization_id,user_id,role,status,created_by,updated_by,created_at,updated_at)
+      SELECT 'other-member',organization_id,'other','member','active',created_by,updated_by,created_at,updated_at
+      FROM organization_members WHERE user_id=?`).bind(id),
+  ]);
+  const unassigned = { cookie: await login(other) };
+  assert.deepEqual(expect(await http("/api/projects" + scope, { user: unassigned }), 200).projects, []);
+  await runContentLifecycleChecks({ db, http, expect, users: { 0: user, 10: unassigned } });
+  console.log("PASS account setup, access isolation, concurrent revisions, review and publication");
+
+  const form = new FormData();
+  form.append("file", new Blob(["synthetic"], { type: "video/mp4" }), "sample.mp4");
+  const upload = await http("/api/videos/upload", { method: "POST", user, body: form,
+    headers: { "x-organization-id": org, "x-project-id": user.project } });
+  assert.equal(expect(upload, 503).error.code, "MEDIA_UNCONFIGURED");
+  assert.equal(sqlite.prepare("SELECT count(*) n FROM analysis_jobs").get().n, 0);
+  assert.equal(sqlite.prepare("SELECT count(*) n FROM media_assets").get().n, 0);
+  await assert.rejects(launch(), /already running/);
+  expect(await http("/api/auth/session", { user }), 200);
+  await app.stop();
+  app = null;
+  sqlite.close();
+  sqlite = null;
+  manage("migrate");
+  app = await launch();
+  assert.equal(expect(await http("/api/first-run"), 200).setupRequired, false);
+  expect(await http("/api/auth/session", { user }), 401);
+  user.cookie = await login(email);
+  assert.equal(expect(await http("/api/projects" + scope, { user }), 200).projects[0].id, user.project);
+  sqlite = openDatabase(path.join(home, "workbench.sqlite"));
+  assert.equal(sqlite.prepare("SELECT count(*) n FROM content_items WHERE status='published'").get().n, 1);
+  sqlite.exec("DELETE FROM server_migrations WHERE position=1");
+  expect(await http("/api/health"), 503);
+  expect(await http("/api/live"), 200);
+  console.log("PASS media disabled, restart, durable data, readiness and liveness");
+} finally {
+  sqlite?.close();
+  await app?.stop();
+  assert.equal(path.dirname(realpathSync(home)), base);
+  assert.match(path.basename(home), /^liming-server-smoke-[a-zA-Z0-9]+$/);
+  rmSync(home, { recursive: true });
+}

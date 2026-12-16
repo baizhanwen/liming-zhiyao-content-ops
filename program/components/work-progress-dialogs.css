@@ -89,6 +89,8 @@
 .wpd-progress progress::-webkit-progress-value { border-radius: 4px; background: var(--brand); }
 .wpd-progress progress::-moz-progress-bar { border-radius: 4px; background: var(--brand); }
 .wpd-counter { margin: 6px 0 0; text-align: end; color: var(--muted); font-size: 12px; }
+.wpd-counter details { margin-top: 4px; line-height: 1.65; text-align: start; }
+.wpd-counter summary { cursor: pointer; text-align: end; color: var(--brand-deep); }
 .wpd-section, .wpd-report-form { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
 .wpd-section h4 { margin: 0 0 8px; font-size: 14px; font-weight: 650; }
 .wpd-section h4:not(:first-child) { margin-top: 15px; }

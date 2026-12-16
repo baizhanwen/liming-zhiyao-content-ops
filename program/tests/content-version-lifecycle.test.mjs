@@ -16,6 +16,106 @@ async function fixture(t) {
   return { ...f, scope, item, pack, transition, save, publish };
 }
 
+test("tab drafts are scoped by user, organization, project and manuscript and retain the base version", t => {
+  const entries = new Map();
+  const sessionStorage = {
+    getItem: key => entries.get(key), setItem: (key, value) => entries.set(key, value), removeItem: key => entries.delete(key),
+  };
+  const original = globalThis.window;
+  globalThis.window = { sessionStorage };
+  t.after(() => { if (original === undefined) delete globalThis.window; else globalThis.window = original; });
+  return import("../lib/content-editor.ts").then(({ draftKey, readLocalDraft, storeLocalDraft }) => {
+    const ids = ["user", "org", "project", "content"];
+    const key = draftKey(...ids);
+    const text = { fullScript: "未保存的长稿", shortScript: "未保存的短稿", changeSummary: "说明", version: 2 };
+    assert.equal(storeLocalDraft(key, text), true);
+    assert.deepEqual(readLocalDraft(key), text);
+    ids.forEach((_, i) => assert.equal(readLocalDraft(draftKey(...ids.with(i, "other"))), null));
+    assert.equal(storeLocalDraft(draftKey("", ...ids.slice(1)), text), false);
+    assert.equal(storeLocalDraft(key, null), true);
+    assert.equal(readLocalDraft(key), null);
+    entries.set(key, "invalid");
+    assert.equal(readLocalDraft(key), null);
+    sessionStorage.setItem = () => { throw new Error("quota exceeded"); };
+    assert.equal(storeLocalDraft(key, text), false);
+  });
+});
+
+async function editorFixture(t, intercept) {
+  const f = await fixture(t);
+  const requests = [], saved = [];
+  const pack = { ...f.pack(), fullScript: f.pack().fullScript + "编辑补充的交付时间是周五。", shortScript: "参会的同事请在周五前提交一份完整的会议纪要。" };
+  const input = { ...f.scope, contentId: f.contentId, expectedVersion: 2, save: { pack, changeSummary: "明确时间" }, review: true };
+  f.mock("lib/client-scope-request.ts", { isScopeCancellation: () => false, scopedFetch: async (url, init, scope) => {
+    assert.deepEqual(scope, f.scope);
+    const data = JSON.parse(init.body);
+    requests.push([init.method, data.expectedVersion]);
+    const response = await intercept?.(f, init);
+    if (response) return response;
+    if (url.endsWith("/transition")) return f.transition(data.toStatus, data);
+    return f.save(data);
+  } });
+  const { commitContentEdit } = f.load("lib/content-editor.ts");
+  return { ...f, requests, saved, commit: changes => commitContentEdit({ ...input, ...changes }, item => saved.push(item)), edited: pack };
+}
+
+test("save and submit reviews exactly the edited long and short scripts", async t => {
+  const f = await editorFixture(t);
+  await f.commit();
+  assert.deepEqual(f.requests, [["PATCH", 2], ["POST", 3]]);
+  assert.equal(f.saved[0].current_version, 3);
+  const row = f.sqlite.prepare(`SELECT v.* FROM content_reviews r JOIN content_versions v ON v.id=r.content_version_id
+    WHERE r.content_item_id=? AND r.decision='pending'`).get(f.contentId);
+  assert.equal(row.version, 3);
+  assert.equal(row.full_script, f.edited.fullScript);
+  assert.equal(row.short_script, f.edited.shortScript);
+  assert.equal(row.change_summary, "明确时间");
+});
+
+test("unchanged drafts submit without creating an extra revision", async t => {
+  const f = await editorFixture(t);
+  await f.commit({ save: undefined });
+  assert.deepEqual(f.requests, [["POST", 2]]);
+  assert.equal(f.item().status, "internal_review");
+});
+
+test("concurrent revision cannot be submitted instead of the editor's saved version", async t => {
+  const f = await editorFixture(t, async (f, init) => {
+    if (init.method === "POST") assert.equal((await f.save()).status, 200);
+  });
+  await assert.rejects(f.commit(), /已保存为 v3/);
+  assert.equal(f.saved[0].current_version, 3);
+  assert.equal(f.item().current_version, 4);
+  assert.equal(f.sqlite.prepare("SELECT count(*) n FROM content_reviews").get().n, 0);
+});
+
+for (const [failure, response] of [
+  ["network", () => { throw new TypeError("offline"); }],
+  ["invalid JSON", () => new Response("<html>")],
+  ["stale acknowledgement", f => Response.json({ item: { id: f.contentId, current_version: 2 } })],
+  ["wrong text", f => Response.json({ item: { id: f.contentId, current_version: 3, pack_json: JSON.stringify(f.pack()), full_script: f.pack().fullScript } })],
+  ["conflict", () => Response.json({ error: { message: "请刷新" } }, { status: 409 })],
+]) test("a failed save never advances review: " + failure, async t => {
+  const f = await editorFixture(t, response);
+  await assert.rejects(f.commit(), /保存/);
+  assert.deepEqual(f.requests, [["PATCH", 2]]);
+  assert.equal(f.saved.length, 0);
+  assert.equal(f.item().current_version, 2);
+});
+
+test("a lost review acknowledgement retains the confirmed version and permits a review-only retry", async t => {
+  let offline = true;
+  const f = await editorFixture(t, (_, init) => {
+    if (offline && init.method === "POST") throw new TypeError("offline");
+  });
+  await assert.rejects(f.commit(), /已保存为 v3/);
+  assert.equal(f.saved.length, 1);
+  offline = false;
+  await f.commit({ save: undefined, expectedVersion: f.saved[0].current_version });
+  assert.deepEqual(f.requests, [["PATCH", 2], ["POST", 3], ["POST", 3]]);
+  assert.equal(f.item().status, "internal_review");
+});
+
 // Execute another real route after the first request builds its transaction,
 // but before D1 commits it; this exercises the actual snapshot race.
 function interleave(f, pattern, action) {

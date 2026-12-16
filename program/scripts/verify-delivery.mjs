@@ -105,7 +105,7 @@ try {
     assert.equal(taxonomy.version, "video-taxonomy.v1", "The full edition requires the shared report taxonomy");
     assert.ok(taxonomy.dimensions.length >= 65);
     if (!features.videoAnalysis) assert.equal(Object.keys(initialHashes).some(file => /^services\/analyzer\/.*\.py$/.test(file)), false, "Starter must only retain taxonomy data");
-    for (const filename of ["build/analyzer-environment-plugin.ts", "scripts/start-web-with-environment.mjs", "scripts/prepare-runtime-configuration.mjs", "scripts/analyzer-environment-bridge.mjs"])
+    for (const filename of ["build/analyzer-environment-plugin.ts", "build/http-navigation-plugin.ts", "scripts/start-web-with-environment.mjs", "scripts/prepare-runtime-configuration.mjs", "scripts/analyzer-environment-bridge.mjs"])
       assert.ok(existsSync(path.join(packageRoot, filename)), `Missing settings runtime: ${filename}`);
     for (const filename of ["app/api/dashboard/route.ts", "components/DashboardWorkspace.tsx", "components/dashboard-workspace.css", "lib/dashboard-period.ts", "lib/work-tasks.ts"])
       assert.ok(existsSync(path.join(packageRoot, filename)), `Missing dashboard runtime: ${filename}`);

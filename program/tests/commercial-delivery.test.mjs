@@ -148,9 +148,9 @@ test("the only download edition includes methods without customer activation cre
   assert.doesNotMatch(launcher, /-Distribution commercial|-CustomerName|-PlanCode|-AuthorizedKnowledge|set \/p/);
 });
 
-test("delivery includes only the reviewed environment plugin and preserves the Python lock", () => {
+test("delivery includes only the reviewed environment and navigation plugins and preserves the Python lock", () => {
   const delivery = read("scripts/prepare-delivery.ps1");
-  assert.match(delivery, /\$allowedBuildFiles = @\("build\\analyzer-environment-plugin\.ts"\)/);
+  assert.match(delivery, /\$allowedBuildFiles = @\("build\\analyzer-environment-plugin\.ts", "build\\http-navigation-plugin\.ts"\)/);
   assert.match(delivery, /\$allowedBuildFiles -cnotcontains \$relative/);
   assert.doesNotMatch(delivery, /"services\\analyzer\\uv\.lock"/);
   assert.match(delivery, /ReparsePoint/);

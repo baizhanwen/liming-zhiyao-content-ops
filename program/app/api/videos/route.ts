@@ -20,11 +20,11 @@ const segmentColumns = `CASE WHEN json_valid(analysis_jobs.checkpoint_json) THEN
   CASE WHEN json_type(analysis_jobs.checkpoint_json,'$.segment_progress.segments')='array' THEN
     json_object('segment_progress', json_object(
       'window_keys', json_extract(analysis_jobs.checkpoint_json,'$.segment_progress.window_keys'),
-      'segments', (SELECT json_group_array(json_object(
+      'segments', json((SELECT json_group_array(json_object(
         'window_key',json_extract(seg.value,'$.window_key'), 'index',json_extract(seg.value,'$.index'),
         'start_ms',json_extract(seg.value,'$.start_ms'), 'end_ms',json_extract(seg.value,'$.end_ms'),
         'status',json_extract(seg.value,'$.status'), 'attempts',json_extract(seg.value,'$.attempts')
-      )) FROM json_each(analysis_jobs.checkpoint_json,'$.segment_progress.segments') seg WHERE seg.type='object')
+      )) FROM json_each(analysis_jobs.checkpoint_json,'$.segment_progress.segments') seg WHERE seg.type='object'))
     ))
   END END AS segment_json`;
 

@@ -50,6 +50,7 @@ export async function readAnalyzerReadiness(organizationId: string, workerOnly =
 
   return {
     checkedAt: new Date(now).toISOString(),
+    mediaDisabled: (env as typeof env & { MEDIA_DISABLED?: boolean }).MEDIA_DISABLED === true,
     credentialConfigured: Boolean(token && !/change-me|replace-with/i.test(token)),
     visualModelConfigured: !workerOnly && supportsConfiguredVision(runtime),
     modelConfigured: Boolean(runtime.ANALYZER_LLM_API_KEY?.trim() && runtime.ANALYZER_LLM_BASE_URL?.trim() && runtime.ANALYZER_LLM_MODEL?.trim() && runtime.ANALYZER_LLM_PROVIDER?.trim()),
@@ -68,6 +69,7 @@ export async function readAnalyzerReadiness(organizationId: string, workerOnly =
 }
 
 export function analyzerReadinessError(readiness: Awaited<ReturnType<typeof readAnalyzerReadiness>>, requireCookie: boolean, workerOnly = false, visualAnalysisMode: VisualAnalysisMode = "hybrid") {
+  if (readiness.mediaDisabled) return { code: "MEDIA_UNCONFIGURED", message: "服务器暂未配置媒体存储，视频分析暂不可用。" };
   if (!readiness.credentialConfigured) return { code: "ANALYZER_CREDENTIAL_REQUIRED", message: "分析服务凭据尚未配置。" };
   if (!workerOnly && !readiness.modelConfigured) return { code: "ANALYZER_MODEL_REQUIRED", message: "结构分析模型尚未配置。" };
   if (!workerOnly && visualAnalysisMode === "vision_only" && !readiness.visualModelConfigured) return { code: "ANALYZER_VISION_MODEL_REQUIRED", message: "纯视觉模式需要配置支持图片输入的视觉模型，请先在设置中完成配置。" };

@@ -1,4 +1,5 @@
 import { getD1 } from "../db/runtime";
+import { analysisWorkKindSql } from "./analysis-work-kind";
 
 export type WorkTaskStatus = "pending" | "in_progress" | "waiting" | "completed" | "cancelled";
 export type WorkTaskAction = "created" | "report" | "reopen" | "cancel" | "complete" | "count";
@@ -57,10 +58,8 @@ export type WorkTask = {
   updated_at: string;
 };
 
-type WorkTaskQueryRow = Omit<WorkTask, "status" | "completed_count" | "is_overdue" | "workflow_status"> & {
-  stored_status: string;
-  computed_count: number;
-};
+type TaskRecord = Omit<WorkTask, "status" | "is_overdue" | "workflow_status"> & { stored_status: WorkTaskStatus };
+type WorkTaskQueryRow = TaskRecord & { deliveries: string | null };
 
 export const workTaskTypes = ["video_analysis", "topic", "content", "review", "publish", "custom"] as const;
 export const workTaskPriorities = ["low", "normal", "high", "urgent"] as const;
@@ -72,97 +71,122 @@ function taskVisibilitySql(isAdmin: boolean) {
       AND own.user_id = task.assignee_user_id AND own.status = 'active'))`}`;
 }
 
-function workTaskProgressSql(isAdmin: boolean, byId = false) {
+function workTaskProgressSql(isAdmin: boolean, byId: boolean) {
   return `
     SELECT task.id, task.organization_id, task.project_id, project.name AS project_name,
       task.assignee_user_id, COALESCE(NULLIF(user.display_name, ''), user.email) AS assignee_name,
       task.task_type, task.title, task.description, task.target_count, task.priority,
       task.progress_mode, task.progress_percent, task.progress_note, task.next_step, task.blocker, task.delivery_url, task.delivery_requirements, task.revision,
       task.status AS stored_status, task.starts_at, task.due_at, task.created_by, task.created_at, task.updated_at,
-      CASE WHEN task.progress_mode = 'manual' AND task.project_id IS NULL THEN task.completed_count ELSE CASE task.task_type
+      task.completed_count,
+      CASE WHEN task.progress_mode = 'manual' AND task.project_id IS NULL THEN NULL
+        WHEN task.status = 'cancelled' AND task.task_type <> 'custom' THEN '[]'
+        ELSE CASE task.task_type
         WHEN 'video_analysis' THEN (
-          SELECT COUNT(*) FROM analysis_jobs job
+          SELECT json_group_array(json_array(job.id, job.created_at)) FROM analysis_jobs job
           WHERE job.organization_id = task.organization_id AND job.created_by = task.assignee_user_id
             AND (task.project_id IS NULL OR job.project_id = task.project_id)
             AND job.created_at >= task.starts_at AND job.created_at <= task.due_at AND job.status = 'completed'
+            AND ${analysisWorkKindSql("job")} = 'analysis'
         )
         WHEN 'topic' THEN (
-          SELECT COUNT(*) FROM topic_ideas topic
+          SELECT json_group_array(json_array(topic.id, topic.created_at)) FROM topic_ideas topic
           WHERE topic.organization_id = task.organization_id AND topic.created_by = task.assignee_user_id
             AND (task.project_id IS NULL OR topic.project_id = task.project_id)
             AND topic.created_at >= task.starts_at AND topic.created_at <= task.due_at AND topic.deleted_at IS NULL
         )
         WHEN 'content' THEN (
-          SELECT COUNT(*) FROM content_items content
+          SELECT json_group_array(json_array(content.id, content.created_at)) FROM content_items content
           WHERE content.organization_id = task.organization_id AND content.created_by = task.assignee_user_id
             AND (task.project_id IS NULL OR content.project_id = task.project_id)
             AND content.created_at >= task.starts_at AND content.created_at <= task.due_at AND content.deleted_at IS NULL
         )
         WHEN 'review' THEN (
-          SELECT COUNT(*) FROM content_reviews review
+          SELECT json_group_array(json_array(review.id, review.decided_at)) FROM content_reviews review
           WHERE review.organization_id = task.organization_id AND review.decided_by = task.assignee_user_id
             AND (task.project_id IS NULL OR review.project_id = task.project_id)
             AND review.decided_at >= task.starts_at AND review.decided_at <= task.due_at
             AND review.decision IN ('approved','changes_requested')
         )
         WHEN 'publish' THEN (
-          SELECT COUNT(*) FROM publication_records publication
+          SELECT json_group_array(json_array(publication.id, COALESCE(publication.published_at, publication.updated_at))) FROM publication_records publication
           WHERE publication.organization_id = task.organization_id AND publication.updated_by = task.assignee_user_id
             AND (task.project_id IS NULL OR publication.project_id = task.project_id)
             AND COALESCE(publication.published_at, publication.updated_at) >= task.starts_at
             AND COALESCE(publication.published_at, publication.updated_at) <= task.due_at AND publication.status = 'published'
         )
-        ELSE task.completed_count
-      END END AS computed_count
+        ELSE NULL
+      END END AS deliveries
     FROM work_tasks task
     INNER JOIN users user ON user.id = task.assignee_user_id
     LEFT JOIN projects project ON project.id = task.project_id AND project.organization_id = task.organization_id
-    WHERE ${taskVisibilitySql(isAdmin)}${byId ? " AND task.id = ?" : ""}
+    WHERE ${taskVisibilitySql(isAdmin)}${byId ? ` AND (task.assignee_user_id, task.task_type) = (
+      SELECT target.assignee_user_id, target.task_type FROM work_tasks target
+      WHERE target.organization_id = task.organization_id AND target.id = ?)` : ""}
+    ORDER BY task.due_at, task.created_at, task.id
   `;
 }
 
-const workflowSql = `CASE WHEN stored_status = 'cancelled' THEN 'cancelled'
-  WHEN progress_mode = 'manual' THEN stored_status
-  WHEN computed_count >= MAX(target_count, 1) THEN 'completed'
-  WHEN computed_count > 0 THEN 'in_progress' ELSE 'pending' END`;
-const openSql = "workflow_status NOT IN ('completed','cancelled')";
-
-function taskRowsSql(isAdmin: boolean, byId = false) {
-  return `WITH task_progress AS (${workTaskProgressSql(isAdmin, byId)}),
-    task_rows AS (SELECT task_progress.*, ${workflowSql} AS workflow_status FROM task_progress)`;
+// Attribute each delivery once before filtering by ID or applying the board limit.
+// Fill the earliest due eligible assignment first. Stable creation/id order breaks
+// ties. Once all targets are met, keep showing extra work on just one assignment.
+function allocateDeliveries(rows: WorkTaskQueryRow[]) {
+  const events = new Map<string, { at: string; candidates: TaskRecord[] }>();
+  const tasks = rows.map(({ deliveries, ...task }) => {
+    if (deliveries === null) return task; // custom or company-wide manual task
+    task.completed_count = 0;
+    for (const [id, at] of JSON.parse(deliveries) as [string, string][]) {
+      if (task.progress_mode === "manual" && task.stored_status === "completed" && at > task.updated_at) continue;
+      const key = task.task_type + ":" + id;
+      const event = events.get(key);
+      if (event) event.candidates.push(task);
+      else events.set(key, { at, candidates: [task] });
+    }
+    return task;
+  });
+  const ordered = [...events.entries()].sort(([a, left], [b, right]) => left.at.localeCompare(right.at) || a.localeCompare(b));
+  for (const [, { candidates }] of ordered) {
+    const task = candidates.find(row => row.completed_count < row.target_count) ?? candidates[0];
+    task.completed_count++;
+  }
+  return tasks;
 }
 
-function mapWorkTask(row: WorkTaskQueryRow & { workflow_status: WorkTaskStatus }): WorkTask {
-  const isOverdue = !["completed", "cancelled"].includes(row.workflow_status) && Date.parse(row.due_at) < Date.now();
-  return {
-    ...row, completed_count: Number(row.computed_count || 0),
-    status: isOverdue ? "overdue" : row.workflow_status, is_overdue: isOverdue,
-    progress_percent: row.workflow_status === "completed" ? 100 : row.progress_percent,
-  };
+async function taskProgress(organizationId: string, userId: string, isAdmin: boolean, now: number, taskId?: string): Promise<WorkTask[]> {
+  const rows = await getD1().prepare(workTaskProgressSql(isAdmin, taskId !== undefined))
+    .bind(organizationId, ...(isAdmin ? [] : [userId]), ...(taskId !== undefined ? [taskId] : [])).all<WorkTaskQueryRow>();
+  return allocateDeliveries(rows.results).map(({ stored_status, ...row }) => {
+    const workflow: WorkTaskStatus = stored_status === "cancelled" || row.progress_mode === "manual" ? stored_status
+      : row.completed_count >= Math.max(row.target_count, 1) ? "completed" : row.completed_count > 0 ? "in_progress" : "pending";
+    const isOverdue = !["completed", "cancelled"].includes(workflow) && Date.parse(row.due_at) < now;
+    return { ...row, workflow_status: workflow, status: isOverdue ? "overdue" : workflow, is_overdue: isOverdue,
+      progress_percent: workflow === "completed" ? 100 : row.progress_percent };
+  });
 }
 
 /** Legacy dashboard counters and the board share completion rules. */
 export async function readWorkTaskSummary(organizationId: string, userId: string, isAdmin: boolean, now = new Date().toISOString()) {
-  const row = await getD1().prepare(`${taskRowsSql(isAdmin)} SELECT
-    COUNT(CASE WHEN ${openSql} THEN 1 END) AS openWorkTasks,
-    COUNT(CASE WHEN ${openSql} AND julianday(due_at) < julianday(?) THEN 1 END) AS overdueWorkTasks
-    FROM task_rows`).bind(organizationId, ...(isAdmin ? [] : [userId]), now).first<{ openWorkTasks: number; overdueWorkTasks: number }>();
-  return { openWorkTasks: Number(row?.openWorkTasks ?? 0), overdueWorkTasks: Number(row?.overdueWorkTasks ?? 0) };
+  const rows = await taskProgress(organizationId, userId, isAdmin, Date.parse(now));
+  return {
+    openWorkTasks: rows.filter(row => row.workflow_status !== "completed" && row.workflow_status !== "cancelled").length,
+    overdueWorkTasks: rows.filter(row => row.is_overdue).length,
+  };
+}
+
+function boardOrder(task: WorkTask) {
+  return task.workflow_status === "cancelled" ? 3 : task.workflow_status === "completed" ? 2 : task.is_overdue ? 0 : 1;
 }
 
 export async function listWorkTasks(organizationId: string, userId: string, isAdmin: boolean, limit: number | null = 50): Promise<WorkTask[]> {
-  const rows = await getD1().prepare(`${taskRowsSql(isAdmin)} SELECT * FROM task_rows
-    ORDER BY CASE WHEN workflow_status = 'cancelled' THEN 3 WHEN workflow_status = 'completed' THEN 2
-      WHEN julianday(due_at) < julianday('now') THEN 0 ELSE 1 END, due_at ASC, created_at DESC, id ASC
-    ${limit == null ? "" : "LIMIT ?"}`).bind(organizationId, ...(isAdmin ? [] : [userId]), ...(limit == null ? [] : [Math.max(1, Math.min(100, limit))]))
-    .all<WorkTaskQueryRow & { workflow_status: WorkTaskStatus }>();
-  return rows.results.map(mapWorkTask);
+  const tasks = await taskProgress(organizationId, userId, isAdmin, Date.now());
+  tasks.sort((a, b) => boardOrder(a) - boardOrder(b) || a.due_at.localeCompare(b.due_at)
+    || b.created_at.localeCompare(a.created_at) || a.id.localeCompare(b.id));
+  return limit == null ? tasks : tasks.slice(0, Math.max(1, Math.min(100, limit)));
 }
 
 export async function findWorkTask(organizationId: string, userId: string, isAdmin: boolean, taskId: string) {
-  const row = await getD1().prepare(`${taskRowsSql(isAdmin, true)} SELECT * FROM task_rows`)
-    .bind(organizationId, ...(isAdmin ? [] : [userId]), taskId).first<WorkTaskQueryRow & { workflow_status: WorkTaskStatus }>();
-  return row ? mapWorkTask(row) : null;
+  const tasks = await taskProgress(organizationId, userId, isAdmin, Date.now(), taskId);
+  return tasks.find(task => task.id === taskId) ?? null;
 }
 
 export async function listWorkTaskUpdates(organizationId: string, userId: string, isAdmin: boolean, taskId?: string) {

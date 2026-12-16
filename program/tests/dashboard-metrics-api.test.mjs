@@ -124,7 +124,9 @@ test("work-task totals count beyond fifty rows and exclude derived completion an
 });
 
 test("automatic completed rows cannot crowd unfinished tasks out before the fifty-row page limit", async t => {
-  const f = await fixture(t), project = f.project(); f.content(project, { created_at: "2020-01-02T00:00:00.000Z" });
+  const f = await fixture(t), project = f.project();
+  // Each of the 60 derived completions below must have a separate delivery.
+  for (let index = 0; index < 60; index++) f.content(project, { created_at: "2020-01-02T00:00:00.000Z" });
   for (let index = 0; index < 60; index += 1) f.work(f.owner.userId, project, { task_type: "content", status: "pending", due_at: "2020-01-03T00:00:00.000Z" });
   const pending = f.work(f.owner.userId, project);
   const tasks = f.load("lib/work-tasks.ts"), list = await tasks.listWorkTasks(f.owner.organizationId, f.owner.userId, true);

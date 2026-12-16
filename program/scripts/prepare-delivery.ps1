@@ -65,9 +65,8 @@ $allowedTopLevelFiles = @(
     "postcss.config.mjs", "setup-local.bat", "start-lan.bat", "start-local.bat", "stop-local.bat",
     "tsconfig.json", "vite.config.ts", "wrangler.local.jsonc"
 )
-# Only this reviewed build-time runtime plugin is shipped. Sites deployment
-# helpers and future build tools remain outside the package.
-$allowedBuildFiles = @("build\analyzer-environment-plugin.ts")
+# Only the two plugins imported by the Windows build are shipped.
+$allowedBuildFiles = @("build\analyzer-environment-plugin.ts", "build\http-navigation-plugin.ts")
 $excludedDirectories = @(
     "drizzle\meta",
     "services\analyzer\.ruff_cache", "services\analyzer\.venv", "services\analyzer\liming_zhiyao_analyzer.egg-info",
@@ -196,6 +195,10 @@ export function deliveryFeatureEnabled(feature: DeliveryFeature) {
     Replace-PackageText "vite.config.ts" '(?m)^import \{ sites \} from "\./build/sites-vite-plugin";\r?\n' ''
     Replace-PackageText "vite.config.ts" '(?m)^const \{ d1, r2 \} = hostingConfig;\r?$' "const d1 = `"DB`";`r`nconst r2 = `"MEDIA`";"
     Replace-PackageText "vite.config.ts" '(?m)^\s+sites\(\),\r?\n' ''
+    # This package only includes Windows local launchers. Keep its Worker build.
+    Replace-PackageText "package.json" '"build": "node server/build\.mjs"' '"build": "vinext build"'
+    Replace-PackageText "package.json" '"start": "node server/start\.mjs"' '"start": "node scripts/start-web-with-environment.mjs"'
+    Replace-PackageText "package.json" '(?m)^    "(?:server:init|server:pack|db:server:migrate|db:server:status|test:server)": [^\r\n]+\r?\n' ''
 
     if (-not $selectedPlan.wechatImages) {
         @(

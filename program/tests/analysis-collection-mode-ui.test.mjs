@@ -30,10 +30,11 @@ for(const mode of [undefined,'anonymous','cookie'])test('retry preserves continu
 });
 for(const sourceType of ['url','upload'])test('reanalysis '+sourceType+' only submits a collection selection for URL sources',async()=>{
  const requests=[];const reanalyze=handler('components/AnalysisDetail.tsx','reanalyze',{
-  videoId:'video',organizationId:'org',projectId:'project',profile:'max',visualAnalysisMode:'vision_only',visualSamplingLevel:'quick',executionMode:'controlled_parallel',collectionMode:'cookie',
+  videoId:'video',organizationId:'org',projectId:'project',profile:'max',cleanupEnabled:true,visualAnalysisMode:'vision_only',visualSamplingLevel:'quick',executionMode:'controlled_parallel',collectionMode:'cookie',
   detail:{video:{source_type:sourceType,source_url:'https://www.douyin.com/video/synthetic'}},setSelectedId(){},setNotice(){},runAction:async(_name,work)=>work(),readApiError:async()=>'',
   scopedFetch:async(url,init)=>{requests.push(JSON.parse(init.body));return Response.json({})}
  });await reanalyze();assert.equal(requests[0].collectionMode,sourceType==='url'?'cookie':undefined);
+ assert.equal(requests[0].transcriptReviewEnabled,true);
 });
 for(const switchScope of [false,true])test('Cookie upload updates the actual snapshot flag and guards a scope switch: '+switchScope,async()=>{
  const original={reader:{}},taskReader={current:original},updates=[],messages=[];let respond;

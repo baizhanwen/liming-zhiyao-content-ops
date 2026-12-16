@@ -1,3 +1,4 @@
+import { analysisWorkKindSql } from "./analysis-work-kind";
 import { publicPlatformWorkSql } from "./performance-visibility.ts";
 import { z } from "zod";
 import { metricUtcSql, metricOrderSql } from "./metric-time";
@@ -25,6 +26,7 @@ export type EmployeeWorkReportSnapshot = {
   period: { start: string; end: string };
   summary: {
     analysesStarted: number; analysesCompleted: number; analysesFailed: number;
+    analysesPartial?: number; transcriptsCompleted?: number; reanalysesCompleted?: number;
     contentOwned: number; versionsCreated: number; reviewsCompleted: number; publishingActions: number;
     attributedPublishedWorks: number; highPerformingWorks: number; viralWorks: number;
   };
@@ -53,7 +55,7 @@ export async function loadEmployeeWorkReport(db: D1Database, input: { organizati
     SELECT aj.id AS job_id, aj.video_id, v.title, aj.source_ref, aj.status, aj.created_at, aj.completed_at
     FROM analysis_jobs aj LEFT JOIN videos v ON v.id = aj.video_id AND v.organization_id=aj.organization_id AND v.project_id=aj.project_id
     WHERE aj.organization_id = ? AND aj.project_id = ? AND aj.created_by = ?
-      AND substr(aj.created_at, 1, 10) BETWEEN ? AND ?
+      AND substr(aj.created_at, 1, 10) BETWEEN ? AND ? AND ${analysisWorkKindSql("aj")} = 'analysis'
     ORDER BY aj.created_at DESC LIMIT 100
   `).bind(organizationId, projectId, employeeUserId, periodStart, periodEnd).all<AnalysisRow>();
 
@@ -69,9 +71,18 @@ export async function loadEmployeeWorkReport(db: D1Database, input: { organizati
   `).bind(employeeUserId, periodStart, periodEnd, organizationId, projectId, employeeUserId, periodStart, periodEnd).all<ContentRow>();
 
   const [analysisTotals, contentTotals] = await Promise.all([
-    db.prepare(`SELECT COUNT(*) AS count,SUM(status IN ('completed','partial')) AS completed,SUM(status IN ('failed','cancelled')) AS failed
-      FROM analysis_jobs WHERE organization_id=? AND project_id=? AND created_by=? AND substr(created_at,1,10) BETWEEN ? AND ?`)
-      .bind(organizationId,projectId,employeeUserId,periodStart,periodEnd).first<{ count: number; completed: number; failed: number }>(),
+    db.prepare(`WITH jobs AS (
+        SELECT aj.status, ${analysisWorkKindSql("aj")} AS kind FROM analysis_jobs aj
+        WHERE aj.organization_id=? AND aj.project_id=? AND aj.created_by=? AND substr(aj.created_at,1,10) BETWEEN ? AND ?
+      ) SELECT COUNT(*) FILTER (WHERE kind='analysis') AS count,
+        COUNT(*) FILTER (WHERE kind='analysis' AND status='completed') AS completed,
+        COUNT(*) FILTER (WHERE kind='analysis' AND status='partial') AS partial,
+        COUNT(*) FILTER (WHERE kind='analysis' AND status IN ('failed','cancelled')) AS failed,
+        COUNT(*) FILTER (WHERE kind='transcript' AND status='completed') AS transcripts,
+        COUNT(*) FILTER (WHERE kind='reanalysis' AND status='completed') AS reanalyses
+      FROM jobs`)
+      .bind(organizationId,projectId,employeeUserId,periodStart,periodEnd)
+      .first<{ count: number; completed: number; partial: number; failed: number; transcripts: number; reanalyses: number }>(),
     db.prepare(`SELECT COUNT(*) AS count FROM content_items ci WHERE ci.organization_id=? AND ci.project_id=? AND ci.deleted_at IS NULL
       AND COALESCE(ci.assignee_user_id,ci.created_by)=? AND (substr(ci.created_at,1,10) BETWEEN ? AND ? OR EXISTS(
         SELECT 1 FROM content_versions ev WHERE ev.content_item_id=ci.id AND ev.organization_id=ci.organization_id AND ev.project_id=ci.project_id
@@ -80,7 +91,7 @@ export async function loadEmployeeWorkReport(db: D1Database, input: { organizati
   ]);
 
   const versions = await db.prepare("SELECT COUNT(*) AS count FROM content_versions WHERE organization_id = ? AND project_id = ? AND created_by = ? AND substr(created_at, 1, 10) BETWEEN ? AND ?").bind(organizationId, projectId, employeeUserId, periodStart, periodEnd).first<CountRow>();
-  const reviews = await db.prepare("SELECT COUNT(*) AS count FROM content_reviews WHERE organization_id = ? AND project_id = ? AND decided_by = ? AND decided_at IS NOT NULL AND substr(decided_at, 1, 10) BETWEEN ? AND ?").bind(organizationId, projectId, employeeUserId, periodStart, periodEnd).first<CountRow>();
+  const reviews = await db.prepare("SELECT COUNT(*) AS count FROM content_reviews WHERE organization_id = ? AND project_id = ? AND decided_by = ? AND decision IN ('approved', 'changes_requested') AND decided_at IS NOT NULL AND substr(decided_at, 1, 10) BETWEEN ? AND ?").bind(organizationId, projectId, employeeUserId, periodStart, periodEnd).first<CountRow>();
   const publications = await db.prepare(`SELECT COUNT(*) AS count FROM publication_records WHERE organization_id = ? AND project_id = ? AND created_by = ? AND status = 'published' AND substr(${metricUtcSql("COALESCE(published_at, created_at)")}, 1, 10) BETWEEN ? AND ?`).bind(organizationId, projectId, employeeUserId, periodStart, periodEnd).first<CountRow>();
 
   const worksResult = await db.prepare(`
@@ -102,21 +113,32 @@ export async function loadEmployeeWorkReport(db: D1Database, input: { organizati
     ORDER BY pms.views DESC
   `).bind(organizationId, projectId, periodEnd, organizationId, projectId, periodStart, periodEnd).all<WorkRow>();
 
-  const works = worksResult.results.map((row) => {
+  const allWorks = worksResult.results.map((row) => {
     const interactions = numberValue(row.likes) + numberValue(row.shares) + numberValue(row.comments) + numberValue(row.saves);
     const views = numberValue(row.views);
     return { ...row, views, interactions, engagementRate: views > 0 ? interactions / views : 0 };
   });
+  // SQL returns descending views. A tie that crosses the last qualifying
+  // position must not promote the entire tied group or award an arbitrary ID.
+  const works = allWorks.filter(work => work.views > 0);
+  const outsideTopTen = works[Math.ceil(works.length / 10)]?.views ?? 0;
+  const outsideTopTwenty = works[Math.ceil(works.length / 5)]?.views ?? 0;
   const p80Views = percentile(works.map((work) => work.views), .8);
   const p90Views = percentile(works.map((work) => work.views), .9);
   const medianEngagementRate = percentile(works.map((work) => work.engagementRate), .5);
   const p75EngagementRate = percentile(works.map((work) => work.engagementRate), .75);
-  const ownedWorks = works.filter((work) => work.content_item_id && work.owner_user_id === employeeUserId);
+  const ownedWorks = allWorks.filter((work) => work.content_item_id && work.owner_user_id === employeeUserId);
   const outcomes = ownedWorks.map((work) => {
-    let label: "viral" | "high" | "regular" | "insufficient" = works.length < 5 ? "insufficient" : "regular";
-    if (works.length >= 10 && p90Views !== null && p75EngagementRate !== null && work.views >= p90Views && work.engagementRate >= p75EngagementRate) label = "viral";
-    else if (works.length >= 5 && p80Views !== null && medianEngagementRate !== null && work.views >= p80Views && work.engagementRate >= medianEngagementRate) label = "high";
-    const reason = label === "viral" ? "播放进入本期前10%，且互动率不低于前25%门槛。" : label === "high" ? "播放进入本期前20%，且互动率不低于中位数。" : label === "insufficient" ? `本期仅 ${works.length} 条可比作品，暂不做高表现判定。` : "未同时达到播放与互动的双重门槛。";
+    let label: "viral" | "high" | "regular" | "insufficient" = works.length < 5 || work.views <= 0 ? "insufficient" : "regular";
+    if (work.interactions > 0 && works.length >= 10 && work.views > outsideTopTen &&
+        p90Views !== null && p75EngagementRate !== null && work.views >= p90Views && work.engagementRate >= p75EngagementRate) label = "viral";
+    else if (work.interactions > 0 && works.length >= 5 && work.views > outsideTopTwenty &&
+        p80Views !== null && medianEngagementRate !== null && work.views >= p80Views && work.engagementRate >= medianEngagementRate) label = "high";
+    const reason = label === "viral" ? "播放进入本期前10%，且互动率不低于前25%门槛。"
+      : label === "high" ? "播放进入本期前20%，且互动率不低于中位数。"
+      : work.views <= 0 ? "暂无有效播放，暂不做高表现判定。"
+      : label === "insufficient" ? `本期仅 ${works.length} 条可比作品，暂不做高表现判定。`
+      : "未同时达到播放排名与互动门槛，跨越排名边界的并列作品不计入该档。";
     return { workId: work.work_id, contentItemId: work.content_item_id!, title: work.title, publishedAt: work.published_at, videoId: work.video_id, views: work.views, interactions: work.interactions, engagementRate: work.engagementRate, followerDelta: numberValue(work.follower_delta), label, reason };
   });
   const analyses = analysesResult.results;
@@ -126,6 +148,9 @@ export async function loadEmployeeWorkReport(db: D1Database, input: { organizati
     analysesStarted: numberValue(analysisTotals?.count),
     analysesCompleted: numberValue(analysisTotals?.completed),
     analysesFailed: numberValue(analysisTotals?.failed),
+    analysesPartial: numberValue(analysisTotals?.partial),
+    transcriptsCompleted: numberValue(analysisTotals?.transcripts),
+    reanalysesCompleted: numberValue(analysisTotals?.reanalyses),
     contentOwned: numberValue(contentTotals?.count),
     versionsCreated: numberValue(versions?.count),
     reviewsCompleted: numberValue(reviews?.count),
@@ -137,11 +162,11 @@ export async function loadEmployeeWorkReport(db: D1Database, input: { organizati
   return {
     details: { analyses: { shown: analyses.length, total: summary.analysesStarted }, content: { shown: contentResult.results.length, total: summary.contentOwned } },
     employee: { id: employeeUserId, name: employeeName }, period: { start: periodStart, end: periodEnd }, summary,
-    summaryText: `${employeeName}本期发起 ${summary.analysesStarted} 个视频分析，完成 ${summary.analysesCompleted} 个；主创或负责 ${summary.contentOwned} 个内容任务，产出 ${summary.versionsCreated} 个内容版本。${outcomes.length ? `已归因 ${outcomes.length} 条发布作品，其中 ${highCount} 条达到高表现标准${viralCount ? `、${viralCount} 条达到爆款标准` : ""}。` : "当前还没有可回溯到本人内容任务的发布作品。"}`,
+    summaryText: `${employeeName}本期发起 ${summary.analysesStarted} 个首次分析任务，其中 ${summary.analysesCompleted} 个已完成，${summary.analysesPartial} 个仅部分完成。另完成 ${summary.transcriptsCompleted} 次口播提取和 ${summary.reanalysesCompleted} 次重新分析。主创或负责 ${summary.contentOwned} 个内容任务，产出 ${summary.versionsCreated} 个内容版本。${outcomes.length ? `已归因 ${outcomes.length} 条发布作品，其中 ${highCount} 条达到高表现标准${viralCount ? `、${viralCount} 条达到爆款标准` : ""}。` : "当前还没有可回溯到本人内容任务的发布作品。"}`,
     analyses: analyses.map((item) => ({ jobId: item.job_id, videoId: item.video_id, title: item.title?.trim() || item.source_ref, status: item.status, startedAt: item.created_at, completedAt: item.completed_at })),
     content: contentResult.results.map((item) => ({ contentItemId: item.content_item_id, title: item.title, status: item.status, createdAt: item.created_at, versionsCreated: numberValue(item.version_count), lastVersionAt: item.last_version_at })),
     outcomes,
-    benchmark: { cohortSize: works.length, minimumHighSample: 5, minimumViralSample: 10, p80Views, p90Views, medianEngagementRate, p75EngagementRate, rule: "高表现：同企业空间同周期播放前20%，且互动率不低于中位数；爆款：至少10条样本，播放前10%，且互动率进入前25%。" },
-    attribution: { unmatchedPublishedWorks: works.filter((work) => !work.content_item_id).length, note: "分析按任务发起人统计；内容按负责人（未指定时按创建人）统计；发布结果仅在作品已匹配内容任务时归因。" + (works.some(work => (work.time_aliases || 0)>1) ? "历史最新时刻含重复快照，使用首个已保存值，原记录未改，请人工核对。" : "") },
+    benchmark: { cohortSize: works.length, minimumHighSample: 5, minimumViralSample: 10, p80Views, p90Views, medianEngagementRate, p75EngagementRate, rule: "同空间同期仅播放量大于零的作品参与比较，获评作品须有互动。高表现要求至少 5 条样本、播放前 20% 且互动率不低于中位数。爆款要求至少 10 条样本、播放前 10% 且互动率达到前 25% 门槛。播放量并列跨越排名边界时不计入该档。" },
+    attribution: { unmatchedPublishedWorks: allWorks.filter((work) => !work.content_item_id).length, note: "分析按发起人统计，首次分析完成数只包含全部步骤都完成的任务。口播提取、重新分析和部分完成单列，导入的历史分析不计入。内容归属负责人，未指定时归属创建人。仅已匹配内容任务的作品参与结果归因。" + (works.some(work => (work.time_aliases || 0)>1) ? "历史最新时刻含重复快照，使用首个已保存值，原记录未改，请人工核对。" : "") },
   };
 }
