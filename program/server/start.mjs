@@ -7,8 +7,9 @@ import { databaseStatus } from "./migrations.mjs";
 import { readRelease, root, outDir } from "./release.mjs";
 import { databaseAdapter, transaction } from "./sqlite.mjs";
 import { openMediaStore } from "./media.mjs";
+import { collectSummary, publishSummary } from "./ops/summary.mjs";
 
-export async function startServer({ home, port }) {
+export async function startServer({ home, port, statusDir = process.env.LIMING_STATUS_DIR }) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid server port");
   process.umask(0o077);
   process.env.NODE_ENV = "production";
@@ -17,8 +18,9 @@ export async function startServer({ home, port }) {
   const unlock = acquireLock(paths);
   const pending = new Set();
   const key = Symbol.for("liming.server.runtime");
-  let sqlite, server;
+  let sqlite, server, stopPublishing;
   function release() {
+    stopPublishing?.();
     delete globalThis[key];
     try { sqlite?.close(); }
     finally { unlock(); }
@@ -52,6 +54,8 @@ export async function startServer({ home, port }) {
       sqlite.exec("DELETE FROM local_sessions");
     });
     const origin = "http://127.0.0.1:" + app.port;
+    stopPublishing = publishSummary(statusDir, () => collectSummary(sqlite, path.join(paths.home, "media"),
+      () => databaseStatus(sqlite, migrations), media.status));
     console.log("Liming server ready", origin, buildId, "SQLite", installation.status.version);
     return {
       origin,

@@ -22,7 +22,7 @@ function post(body, requestOrigin = origin, url = origin) {
   return new Request(`${url}/api/analyzer-environment`, { method: "POST", headers: { "content-type": "application/json", ...(requestOrigin ? { origin: requestOrigin } : {}) }, body: JSON.stringify(body) });
 }
 
-test("environment management requires a signed-in company administrator on the local host", async t => {
+test("customer environment endpoint never permits anonymous access", async t => {
   const f = fixture(t);
   const read = new Request(`${origin}/api/analyzer-environment?organizationId=${organizationId}`);
   f.signOut();
@@ -39,14 +39,12 @@ test("non-admin and remote host requests cannot reach local runtime controls", a
   assert.deepEqual(f.calls, []);
 });
 
-test("mutations require the current application Origin and a strict action payload", async t => {
+test("a signed-in admin on loopback cannot inspect or control the analyzer via the customer app", async t => {
   const f = fixture(t);
-  assert.equal((await f.route.POST(post({ organizationId, action: "setup" }, "https://attacker.invalid"))).status, 403);
-  assert.equal((await f.route.POST(post({ organizationId, action: "setup" }, ""))).status, 403);
-  assert.equal((await f.route.POST(post({ organizationId, action: "setup", command: "not-allowed" }))).status, 400);
+  f.identity.role = "admin";
+  assert.equal((await f.route.GET(new Request(`${origin}/api/analyzer-environment?organizationId=${organizationId}`))).status, 403);
+  for (const action of ["setup", "check", "start", "stop"]) {
+    assert.equal((await f.route.POST(post({ organizationId, action }))).status, 403);
+  }
   assert.deepEqual(f.calls, []);
-  const response = await f.route.POST(post({ organizationId, action: "check" }));
-  assert.equal(response.status, 202);
-  assert.deepEqual(f.calls, ["check"]);
-  assert.equal((await response.json()).ready, true);
 });

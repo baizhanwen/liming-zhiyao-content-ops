@@ -33,7 +33,7 @@ test("operations center monitors failures, heartbeats, overdue reviews, audit, a
     readFile(new URL("../lib/model-service-status.ts", import.meta.url), "utf8"),
   ]);
   assert.match(route, /getOrganizationAccess/);
-  assert.match(route, /只有公司管理员可以查看系统运行、配额和完整审计/);
+  assert.match(route, /只有公司管理员可以查看本公司用量、配额和审计记录/);
   assert.match(route, /STALE_ANALYSIS_JOBS/);
   assert.match(route, /FAILED_MODEL_CALLS/);
   assert.match(route, /OVERDUE_REVIEWS/);
@@ -44,8 +44,7 @@ test("operations center monitors failures, heartbeats, overdue reviews, audit, a
   }
   assert.match(modelStatuses, /CONTENT_MODEL_API_KEY/);
   assert.match(modelStatuses, /ANALYZER_LLM_API_KEY/);
-  assert.match(route, /analyzerOnline/);
-  assert.match(route, /analyzer_workers/);
+  assert.doesNotMatch(route, /analyzerOnline|analyzer_workers|lastWorkerHeartbeat|analyzerCredentialConfigured/);
   assert.doesNotMatch(route, /CONTENT_MODEL_API_KEY[^\n]*return Response\.json/);
 });
 

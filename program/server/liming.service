@@ -10,6 +10,9 @@ WorkingDirectory=/opt/liming/current
 Environment=LIMING_HOME=/var/lib/liming
 Environment=NODE_ENV=production
 Environment=PORT=3000
+RuntimeDirectory=liming-status
+RuntimeDirectoryMode=0750
+Environment=LIMING_STATUS_DIR=/run/liming-status
 Environment=VINEXT_TRUST_PROXY=1
 ExecStartPre=/usr/bin/node server/manage.mjs status
 ExecStart=/usr/bin/node server/start.mjs

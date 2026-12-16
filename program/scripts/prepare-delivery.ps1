@@ -198,7 +198,7 @@ export function deliveryFeatureEnabled(feature: DeliveryFeature) {
     # This package only includes Windows local launchers. Keep its Worker build.
     Replace-PackageText "package.json" '"build": "node server/build\.mjs"' '"build": "vinext build"'
     Replace-PackageText "package.json" '"start": "node server/start\.mjs"' '"start": "node scripts/start-web-with-environment.mjs"'
-    Replace-PackageText "package.json" '(?m)^    "(?:server:init|server:pack|db:server:migrate|db:server:status|test:server)": [^\r\n]+\r?\n' ''
+    Replace-PackageText "package.json" '(?m)^    "(?:server:init|server:pack|db:server:migrate|db:server:status|test:server|ops:[a-z:]+)": [^\r\n]+\r?\n' ''
 
     if (-not $selectedPlan.wechatImages) {
         @(
@@ -268,7 +268,7 @@ export function deliveryFeatureEnabled(feature: DeliveryFeature) {
     if ($selectedPlan.insights) { $includedFeatures += "数据复盘与报告" }
     $featureLines = @($includedFeatures | ForEach-Object { "- $_" })
     $guideAppendix = (@("", "八、完整开发版", "本下载包固定包含方法库及当前开发版功能：") + $featureLines + @(
-        "无需交付激活码。首次在主机浏览器创建公司与管理员，之后在系统设置配置自己的模型和分析环境。",
+        "无需交付激活码。首次在主机浏览器创建公司与管理员，之后在公司设置配置自己的模型。主机管理员通过 tools\setup-analyzer.bat 和 tools\start-analyzer.bat 管理分析环境。",
         "每个安装目录首次启动自动生成独立的内部通信密钥；下载包不包含开发者密钥或业务资料。",
         "本下载包只提供完整开发版；升级前按备份恢复与升级说明保存旧数据及配置。"
     )) -join "`r`n"
@@ -280,7 +280,7 @@ export function deliveryFeatureEnabled(feature: DeliveryFeature) {
         "================================",
         "交付构建号：$buildId",
         "此下载包不绑定客户，无需激活码，包含当前开发版功能和内置方法库。",
-        "模型服务由使用者在系统设置中自行配置；内部通信密钥在每次独立安装的首次启动生成。"
+        "模型服务由管理员在公司设置中自行配置；内部通信密钥在每次独立安装的首次启动生成。"
     ) -join "`r`n"
     [System.IO.File]::WriteAllText((Join-Path $packageRoot "LICENSE-NOTICE.txt"), $licenseNotice + "`r`n", $utf8NoBom)
 

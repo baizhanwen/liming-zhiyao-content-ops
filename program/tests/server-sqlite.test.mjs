@@ -84,12 +84,12 @@ test("installation is outside the release, single-instance, and bound to its ori
   acquireLock(paths)();
 });
 
-test("readiness rejects missing tables and avoids inventing a migration version in local mode", async t => {
+test("readiness rejects missing tables without disclosing database details", async t => {
   const f = runtimeFixture(t);
   const health = f.load("app/api/health/route.ts");
-  assert.equal((await (await health.GET()).json()).databaseMigrationVersion, "unknown");
+  assert.deepEqual(await (await health.GET()).json(), { status: "ok" });
   f.sqlite.exec("CREATE TABLE d1_migrations(id INTEGER, name TEXT); INSERT INTO d1_migrations VALUES (1,'0064_subtitle_inspections.sql')");
-  assert.equal((await (await health.GET()).json()).databaseMigrationVersion, "0064_subtitle_inspections");
+  assert.deepEqual(await (await health.GET()).json(), { status: "ok" });
   f.sqlite.exec("DROP TABLE subtitle_inspections");
   assert.equal((await health.GET()).status, 503);
 });

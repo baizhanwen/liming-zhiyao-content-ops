@@ -1,0 +1,92 @@
+import { cpus, freemem, totalmem, uptime } from "node:os";
+import { readFileSync, lstatSync } from "node:fs";
+import path from "node:path";
+
+function cpu() {
+  let idle = 0, ticks = 0;
+  for (const core of cpus()) {
+    idle += core.times.idle;
+    ticks += Object.values(core.times).reduce((sum, n) => sum + n, 0);
+  }
+  return { idle, ticks };
+}
+
+const count = n => Number.isSafeInteger(n) && n >= 0;
+const percent = (used, total) => total ? Math.max(0, Math.min(100, Math.round(used * 100 / total))) : null;
+
+export function readSummary(directory) {
+  const file = path.join(directory, "summary.json");
+  const info = lstatSync(file);
+  if (!info.isFile() || info.size > 4096) return null;
+  return JSON.parse(readFileSync(file, "utf8"));
+}
+
+export function projectStatus(raw, now) {
+  // Never forward extra properties from another process. Stale samples must not look healthy.
+  const recent = count(raw?.at) && now - raw.at <= 45000 && now >= raw.at - 2000;
+  const disk = recent && count(raw?.disk?.free) && count(raw?.disk?.total) && raw.disk.total > 0
+    ? { free: raw.disk.free, total: raw.disk.total, used: percent(raw.disk.total - raw.disk.free, raw.disk.total) } : null;
+  const keys = ["waiting", "running", "stopping", "stale", "failed"];
+  const queue = recent && raw.database === true && keys.every(k => count(raw.queue?.[k]))
+    ? Object.fromEntries(keys.map(k => [k, raw.queue[k]])) : null;
+  const heartbeat = queue && count(raw.heartbeat) ? raw.heartbeat : null;
+  return {
+    sampleAt: recent ? raw.at : null, disk, queue, heartbeat,
+    database: !recent ? "unknown" : raw.database === true ? "ok" : "error",
+    media: !recent ? "unknown" : raw.media === true ? "ok" : "error",
+    analyzer: !queue ? "unknown" : heartbeat && now - heartbeat <= 45000 && heartbeat <= now + 5000 ? "ok" : "offline",
+  };
+}
+
+async function probe(port) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  try {
+    const response = await fetch("http://127.0.0.1:" + port + "/api/live", {
+      redirect: "error", signal: AbortSignal.timeout(3000),
+    });
+    const body = await response.json();
+    return response.ok && body.service === "liming-zhiyao" && body.status === "alive";
+  } catch { return false; }
+}
+
+export function createMonitor({ accounts, source, port, local }) {
+  let last = cpu(), latest, pending, stopped = false;
+  const history = [];
+  async function sample() {
+    const web = await probe(port());
+    if (stopped) return;
+    let raw;
+    try { raw = source(); } catch { /* missing or stale handoff */ }
+    const now = Date.now();
+    const summary = projectStatus(raw, now);
+    const next = cpu();
+    const cpuUsage = percent(next.ticks - last.ticks - (next.idle - last.idle), next.ticks - last.ticks);
+    last = next;
+    const memory = { total: totalmem(), free: freemem() };
+    memory.used = percent(memory.total - memory.free, memory.total);
+    const states = {
+      web: web ? "ok" : "offline", database: summary.database, media: summary.media, analyzer: summary.analyzer,
+      disk: !summary.disk ? "unknown" : summary.disk.used >= 90 || summary.disk.free < 1073741824 ? "warning" : "ok",
+      memory: memory.used >= 90 ? "warning" : "ok",
+      cpu: cpuUsage == null ? "unknown" : cpuUsage >= 90 ? "warning" : "ok",
+      queue: !summary.queue ? "unknown" : summary.queue.stale || summary.queue.failed ? "warning" : "ok",
+    };
+    for (const [label, state] of Object.entries(states)) accounts.record(label, state);
+    history.push({ at: now, cpu: cpuUsage, memory: memory.used });
+    if (history.length > 60) history.shift();
+    latest = { at: now, local, uptime: Math.floor(uptime()), cores: cpus().length, cpu: cpuUsage, memory, states,
+      ...summary, history: history.slice() };
+    return latest;
+  }
+  function refresh() {
+    pending ??= sample().finally(() => { pending = null; });
+    return pending;
+  }
+  const timer = setInterval(() => refresh().catch(() => console.error("Operations sampling failed")), 10000);
+  timer.unref();
+  return {
+    refresh,
+    status: () => latest && Date.now() - latest.at < 15000 ? latest : refresh(),
+    async stop() { stopped = true; clearInterval(timer); await pending?.catch(() => {}); },
+  };
+}

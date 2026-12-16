@@ -59,13 +59,13 @@ function canWarmRoutes() {
   return !connection?.saveData && !["slow-2g", "2g"].includes(connection?.effectiveType ?? "");
 }
 
-type Organization = { id: string; name: string };
+type Organization = { id: string; name: string; role: string };
 type Project = { id: string; name: string; status: string };
 type CurrentUser = { id: string; email: string; displayName: string };
 
 type Scope = { organizationId: string; projectId: string };
-type NavigationContext = { project: Project | null; organizationId: string; organizationName: string; user: CurrentUser | null; routeScope: string };
-const emptyContext: NavigationContext = { project: null, organizationId: "", organizationName: "", user: null, routeScope: "" };
+type NavigationContext = { companyAdmin: boolean; project: Project | null; organizationId: string; organizationName: string; user: CurrentUser | null; routeScope: string };
+const emptyContext: NavigationContext = { companyAdmin: false, project: null, organizationId: "", organizationName: "", user: null, routeScope: "" };
 export const NavigationScope = createContext<Scope>({ organizationId: "", projectId: "" });
 
 export function scopedNavigationHref(href: string, { organizationId, projectId }: Scope) {
@@ -152,7 +152,8 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
       const body = await organizationResponse.json() as { organizations: Organization[]; currentUser: CurrentUser };
       const nextOrganizationId = preferredOrganizationId(body.organizations, requestedOrganizationId);
       const nextOrganizationName = body.organizations.find((item) => item.id === nextOrganizationId)?.name ?? "";
-      const nextContext = { user: body.currentUser, organizationId: nextOrganizationId, organizationName: nextOrganizationName, routeScope };
+      const companyAdmin = body.organizations.find(item => item.id === nextOrganizationId)?.role === "admin";
+      const nextContext = { companyAdmin, user: body.currentUser, organizationId: nextOrganizationId, organizationName: nextOrganizationName, routeScope };
       if (!active || version !== requestVersion) return;
       expectedOrganization = nextOrganizationId;
       const keepProject = lastContext.user?.id === body.currentUser.id && lastContext.organizationId === nextOrganizationId;
@@ -263,7 +264,7 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
   // On high-latency HTTP, a cold module can need multiple waves of downloads.
   // Stagger common links after the first render. Never prefetch business APIs.
   useEffect(() => {
-    if (!user || !scope.organizationId || !scope.projectId || pendingModule || !canWarmRoutes()) return;
+    if (!user?.id || !scope.organizationId || !scope.projectId || pendingModule || !canWarmRoutes()) return;
     const key = JSON.stringify([user.id, scope.organizationId, scope.projectId]);
     if (warmedScope !== key) {
       warmedRoutes.clear();
@@ -279,7 +280,7 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
       const path = queue.shift();
       if (!path) return;
       warmedRoutes.add(path);
-      router.prefetch(scopedNavigationHref(path, scope));
+      router.prefetch(scopedNavigationHref(path, { organizationId: scope.organizationId, projectId: scope.projectId }));
       try { await moduleLoaders[path](); } catch { /* Retry through normal navigation. */ }
       if (!stopped && queue.length) timer = window.setTimeout(loadNext, 180);
     }
@@ -357,7 +358,7 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
         </nav>
         <div className="sidebar-footer">
           {navigationLink({ href: "/members", label: "成员与权限", icon: UsersRound })}
-          {navigationLink({ href: "/settings", label: "系统设置", icon: Settings })}
+          {context.companyAdmin && navigationLink({ href: "/settings", label: "公司设置", icon: Settings })}
           <Link className="project-switcher" href={projectHref} title={projectName} aria-label={`切换企业空间，当前为${[organizationName, projectName].filter(Boolean).join(" · ")}`} onClick={() => setMenuOpen(false)}>
             <span className="project-logo" aria-hidden="true">{project ? projectName.slice(0, 1) : "—"}</span>
             <span className="project-copy"><small>{organizationName || "当前企业空间"}</small><strong>{projectName}</strong></span>
@@ -375,7 +376,7 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
             <Search className="top-icon" aria-hidden="true" /><span>搜索工作台</span><kbd ref={shortcut}>⌘ K</kbd>
           </Link>
           <div className="top-actions">
-            <Link className="icon-button notification" href={scopedNavigationHref("/settings#alerts", scope)} aria-label="查看运行告警" title="运行告警"><Bell className="top-icon" aria-hidden="true" /></Link>
+            {context.companyAdmin && <Link className="icon-button notification" href={scopedNavigationHref("/settings#alerts", scope)} aria-label="查看公司提醒" title="公司提醒"><Bell className="top-icon" aria-hidden="true" /></Link>}
             <details className="shell-account" ref={account} onBlur={(event) => {
               if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
             }}>
@@ -385,7 +386,7 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
                 <ChevronDown className="shell-account-chevron" aria-hidden="true" />
               </summary>
               <div className="shell-account-menu">
-                <Link href={scopedNavigationHref("/settings", scope)} aria-label={user ? `打开${user.displayName}的设置` : "打开成员设置"} onClick={() => { if (account.current) account.current.open = false; }}><Settings aria-hidden="true" />系统设置</Link>
+                {context.companyAdmin && <Link href={scopedNavigationHref("/settings", scope)} aria-label={user ? `打开${user.displayName}的设置` : "打开成员设置"} onClick={() => { if (account.current) account.current.open = false; }}><Settings aria-hidden="true" />公司设置</Link>}
                 <button className="signout-button" type="button" aria-label="退出当前账号" disabled={signingOut} onClick={signOut}><LogOut aria-hidden="true" />{signingOut ? "正在退出…" : "退出登录"}</button>
                 {signOutError && <p className="inline-alert" role="alert">{signOutError}</p>}
               </div>

@@ -17,7 +17,7 @@ const home = mkdtempSync(path.join(base, "liming-server-smoke-"));
 const manage = action => execFileSync(process.execPath, ["server/manage.mjs", action], {
   env: { ...process.env, LIMING_HOME: home }, cwd: root, windowsHide: true, encoding: "utf8",
 });
-const { migrations, buildId } = readRelease();
+const { migrations } = readRelease();
 let app, sqlite;
 
 // Use a fresh Node process on each start, just as systemd does. The server
@@ -25,7 +25,8 @@ let app, sqlite;
 async function launch() {
   const child = spawn(process.execPath, ["server/start.mjs", "--port", "0"], {
     cwd: root, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, LIMING_HOME: home, LOCAL_DEV_AUTH: "1", TRUST_FORWARDED_IDENTITY: "1" },
+    env: { ...process.env, LIMING_HOME: home, LIMING_STATUS_DIR: path.join(home, "status"),
+      LOCAL_DEV_AUTH: "1", TRUST_FORWARDED_IDENTITY: "1" },
   });
   const closed = once(child, "close");
   const timer = setTimeout(() => child.kill(), 20000);
@@ -77,11 +78,13 @@ try {
   app = await launch();
   assert.equal((await fetch(app.origin + "/")).status, 200);
   const health = expect(await http("/api/health"), 200);
-  assert.equal(health.buildId, buildId);
-  assert.equal(health.databaseEngine, "sqlite");
-  assert.equal(health.migrationCount, migrations.length);
-  assert.equal(health.databaseMigrationVersion + ".sql", migrations.at(-1).name);
-  assert.equal(health.mediaStorage, "filesystem");
+  assert.deepEqual(health, { status: "ok" });
+  const summary = JSON.parse(readFileSync(path.join(home, "status", "summary.json"), "utf8"));
+  assert.equal(summary.database, true);
+  assert.equal(summary.media, true);
+  assert.equal(summary.queue.waiting, 0);
+  assert.deepEqual(Object.keys(summary).sort(), ["at", "database", "disk", "heartbeat", "media", "queue"]);
+  assert.ok(migrations.length > 0);
   assert.ok(expect(await http("/api/first-run"), 200).setupRequired);
   expect(await http("/api/auth/session", { headers: {
     "oai-authenticated-user-id": "owner", "oai-authenticated-user-email": "owner@example.invalid",
@@ -104,6 +107,11 @@ try {
   user.project = expect(await http("/api/projects", { method: "POST", user, body: { organizationId: org, name: "验收空间" } }), 201).project.id;
   const scope = "?organizationId=" + org;
   expect(await http("/api/dashboard" + scope, { user }), 200);
+  const company = expect(await http("/api/operations" + scope, { user }), 200);
+  assert.ok(company.capacity && company.usage);
+  assert.deepEqual(Object.keys(company.services).sort(), ["contentModelConfigured", "localPasswordConfigured", "models"]);
+  expect(await http("/api/analyzer-environment" + scope, { user }), 403);
+  expect(await http("/api/analyzer-environment", { user, method: "POST", body: { action: "start", organizationId: org } }), 403);
   sqlite = openDatabase(path.join(home, "workbench.sqlite"));
   const db = databaseAdapter(sqlite);
   assert.equal(sqlite.prepare("SELECT count(*) n FROM authorized_knowledge_atoms").get().n, 4176);
@@ -146,6 +154,9 @@ try {
     organizationId: org, projectId: user.project, url: "https://www.douyin.com/video/1234567890123456789" } });
   const linkId = expect(link, 202).video.id;
   analyzer("url");
+  const videos = expect(await http("/api/videos" + scope + "&projectId=" + user.project, { user }), 200);
+  assert.deepEqual(Object.keys(videos.service).sort(), ["available", "canManageCookies", "checkedAt", "uploadedCookieConfigured"]);
+  assert.equal("hostLimit" in videos.queue, false);
   const media = [uploadId, linkId].map(videoId => "/api/videos/" + videoId + "/media" + scope + "&projectId=" + user.project);
   const play = (route, range) => fetch(app.origin + route, {
     headers: { cookie: user.cookie, ...(range && { range }) }, signal: AbortSignal.timeout(10000),

@@ -48,13 +48,13 @@ test("analysis workspace reports readiness and uploads multiple files sequential
   assert.match(workspace, /批量上传结束/);
   assert.match(workspace, /待核对/);
   assert.match(workspace, /未尝试/);
-  assert.match(workspace, /分析服务凭据未配置/);
-  assert.match(workspace, /请先配置分析模型/);
-  assert.match(workspace, /分析服务未连接/);
+  assert.doesNotMatch(workspace, /分析服务凭据未配置|主机共享队列|hostLimit/);
+  assert.match(workspace, /service\?\.available/);
+  assert.match(workspace, /分析暂不可用/);
   assert.match(workspace, /uploadedCookieConfigured/);
   assert.match(videos, /credentialConfigured/);
   assert.match(videos, /modelConfigured/);
-  assert.match(videos, /lastWorkerHeartbeat/);
-  assert.match(videos, /publicLinkCookieConfigured/);
+  assert.doesNotMatch(videos, /lastWorkerHeartbeat|hostLimit|browserLoginBrowser/);
+  assert.match(videos, /uploadedCookieConfigured/);
   assert.match(workspace, /AnalysisCollectionModeSelect/);
 });

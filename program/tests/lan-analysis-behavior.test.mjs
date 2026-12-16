@@ -192,7 +192,7 @@ for (const checkpoint of [false, true]) {
   });
 }
 
-test("project queue includes other projects without exposing their task contents", async (t) => {
+test("project queue excludes outstanding work in other projects", async (t) => {
   const f = fixture(t);
   await f.submit();
   await f.submit("project-2", "https://www.douyin.com/video/1234567890123456799");
@@ -202,8 +202,11 @@ test("project queue includes other projects without exposing their task contents
   const body = await response.json();
   assert.equal(body.jobs.length, 1);
   assert.equal(body.videos.length, 1);
-  assert.equal(body.queue.waitingCount, 1);
-  assert.equal(body.queue.runningCount, 1);
+  assert.equal(body.queue.waitingCount + body.queue.runningCount, 1);
+  assert.equal(body.queue.ownCount, 1);
+  assert.equal(body.queue.outstandingCount, 1);
+  assert.equal("hostLimit" in body.queue, false);
+  assert.equal("lastWorkerHeartbeat" in body.service, false);
 });
 
 test("ten simultaneous client submissions persist ten distinct tasks across projects", async (t) => {

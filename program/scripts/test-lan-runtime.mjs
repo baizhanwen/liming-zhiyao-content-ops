@@ -158,7 +158,9 @@ try {
     for (const user of users.slice(0, 10)) {
       const listing = expect(await http(`/api/videos?${scope(user)}`, { user }), 200);
       assert.deepEqual(new Set(listing.jobs.map(x => x.id)), new Set(batch.filter(x => x.user.project === user.project).map(x => x.job.id)));
-      assert.equal(listing.queue.waitingCount, 10);
+      assert.equal(listing.queue.waitingCount, batch.filter(x => x.user.id === user.id && x.user.project === user.project).length);
+      assert.equal("lastWorkerHeartbeat" in listing.service, false);
+      assert.equal("hostLimit" in listing.queue, false);
     }
     const user = users[0];
     const listUrl = `/api/videos?${scope(user)}&page=1`;

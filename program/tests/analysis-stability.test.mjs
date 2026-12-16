@@ -32,7 +32,8 @@ test("analysis jobs can be cancelled or recovered after an expired lease", async
   assert.match(workspace, /cancelJob/);
   assert.match(workspace, /jobActionId/);
   assert.match(workspace, /\[WinError 2\]/);
-  assert.match(workspace, /tools\\\\setup-analyzer\.bat/);
+  assert.doesNotMatch(workspace, /tools\\\\setup-analyzer\.bat/);
+  assert.match(workspace, /请联系技术支持处理媒体运行环境/);
 });
 
 test("analysis retries resume from a durable evidence checkpoint", async () => {

@@ -1,0 +1,31 @@
+[Unit]
+Description=Liming private operations dashboard
+After=network.target
+
+[Service]
+Type=simple
+User=liming-ops
+Group=liming-ops
+SupplementaryGroups=liming
+StateDirectory=liming-ops
+StateDirectoryMode=0700
+WorkingDirectory=/opt/liming/current
+Environment=LIMING_OPS_HOME=/var/lib/liming-ops
+Environment=LIMING_STATUS_DIR=/run/liming-status
+Environment=LIMING_OPS_PORT=3100
+Environment=PORT=3000
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node server/ops/start.mjs
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=35s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+InaccessiblePaths=-/var/lib/liming
+ReadWritePaths=/var/lib/liming-ops
+
+[Install]
+WantedBy=multi-user.target

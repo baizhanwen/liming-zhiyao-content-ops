@@ -86,7 +86,8 @@ test("list, detail and pending diagnostics expose the persisted selection and ac
   const listed = await f.load("app/api/videos/route.ts").GET(new Request(`http://localhost/videos${query}`));
   assert.equal(listed.status, 200, await listed.clone().text()); const list = await listed.json();
   assert.equal(list.jobs.find(job => job.id === original.job.id).collection_mode, "cookie");
-  assert.equal(list.service.uploadedCookieConfigured, true); assert.equal(list.service.publicLinkCookieConfigured, false);
+  assert.equal(list.service.uploadedCookieConfigured, true);
+  assert.deepEqual(Object.keys(list.service).sort(), ["available", "canManageCookies", "checkedAt", "uploadedCookieConfigured"]);
   const route = f.load("app/api/videos/[videoId]/route.ts"), context = { params: Promise.resolve({ videoId: original.video.id }) };
   const detail = await route.GET(new Request(`http://localhost/detail${query}`), context);
   assert.equal(detail.status, 200, await detail.clone().text()); const data = await detail.json();

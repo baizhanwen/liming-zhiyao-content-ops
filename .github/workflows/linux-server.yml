@@ -50,6 +50,8 @@ jobs:
           set -euo pipefail
           release=$(mktemp -d)
           export LIMING_HOME="$(mktemp -d)"
+          export LIMING_STATUS_DIR="$(mktemp -d)"
+          export LIMING_OPS_HOME="$(mktemp -d)"
           (cd deliveries && sha256sum -c *.sha256)
           tar -xzf deliveries/*.tar.gz -C "$release"
           cd "$release"
@@ -61,7 +63,16 @@ jobs:
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:13001/api/health \
-            | node -e 'const h=JSON.parse(require("fs").readFileSync(0)); if(h.databaseEngine!=="sqlite" || !h.migrationCount || h.mediaStorage!=="filesystem") process.exit(1)'
+            | node -e 'const h=JSON.parse(require("fs").readFileSync(0)); if(h.status!=="ok" || Object.keys(h).length!==1) process.exit(1)'
           test -f "$LIMING_HOME/media/.store-id"
+          test -f "$LIMING_STATUS_DIR/summary.json"
+          test -f server/liming-ops.service
+          test ! -f server/ops/local.mjs
+          PORT=13001 LIMING_OPS_PORT=13101 node server/ops/start.mjs &
+          ops_pid=$!
+          trap 'kill "$ops_pid" "$pid" 2>/dev/null || true' EXIT
+          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:13101/ | grep -q '运维登录'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:13101' -d '{}' http://127.0.0.1:13101/ops/status)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:13101/api/videos)" = 404
           test -f server/liming-analyzer.service
           test -f services/analyzer/liming_analyzer/douyin_collector/node/capture-douyin.mjs

@@ -84,9 +84,8 @@ export async function GET(request: Request) {
       || activeIds.length > VIDEO_PAGE_SIZE || activeIds.some(id => !id || id.length > 128)) {
       return apiError("INVALID_VIDEO_PAGE", "请检查分析记录页码或任务范围。", 400);
     }
-    // The worker consumes one host-wide queue. Return aggregate counts only;
-    // task details above still obey the caller's project access.
-    const readSharedQueue = () => db.prepare(`
+    // Customer counters are limited to the caller and the selected project.
+    const readOwnQueue = () => db.prepare(`
         SELECT
           COALESCE(SUM(CASE WHEN j.status != 'cancelled' AND (j.status = 'pending' OR j.lease_expires_at <= ?) THEN 1 ELSE 0 END), 0) AS waiting_count,
           COALESCE(SUM(CASE WHEN j.status NOT IN ('pending','cancelled') AND j.lease_expires_at > ? THEN 1 ELSE 0 END), 0) AS running_count,
@@ -95,8 +94,9 @@ export async function GET(request: Request) {
           COUNT(*) AS outstanding_count
         FROM analysis_jobs j
         INNER JOIN videos v ON v.id = j.video_id AND v.organization_id = j.organization_id AND v.project_id = j.project_id AND v.deleted_at IS NULL
-        WHERE j.status IN (${ACTIVE_ANALYSIS_STATUSES_SQL}) OR (j.status = 'cancelled' AND j.lease_expires_at > ?)
-      `).bind(queueNow, queueNow, access.userId, queueNow).first<{ waiting_count: number; running_count: number; stopping_count: number; own_count: number; outstanding_count: number }>();
+        WHERE j.organization_id = ? AND j.project_id = ? AND COALESCE(j.queue_user_id,j.created_by) = ?
+          AND (j.status IN (${ACTIVE_ANALYSIS_STATUSES_SQL}) OR (j.status = 'cancelled' AND j.lease_expires_at > ?))
+      `).bind(queueNow, queueNow, access.userId, organizationId, projectId, access.userId, queueNow).first<{ waiting_count: number; running_count: number; stopping_count: number; own_count: number; outstanding_count: number }>();
 
     if (paged && activeIds.length) {
       const live = await db.prepare(`
@@ -109,7 +109,7 @@ export async function GET(request: Request) {
       // On completion, deletion or reference revocation return an authoritative
       // page in this same request. Never trust IDs as proof of project access.
       if (live.results.length === activeIds.length) {
-        const queue = await readSharedQueue();
+        const queue = await readOwnQueue();
         return Response.json({
           progressOnly: true, checkedAt: queueNow, canWrite: canWriteProjectAccess(access),
           jobs: live.results.map(row => listJob(row, queueNow)),
@@ -151,7 +151,7 @@ export async function GET(request: Request) {
       FROM analysis_jobs WHERE ${jobScope} AND video_id IN (SELECT value FROM json_each(?))
     ) WHERE rank = 1` : `SELECT id FROM analysis_jobs WHERE ${jobScope} ORDER BY created_at DESC, rowid DESC LIMIT 150`;
     const bindings = paged ? [...scope, JSON.stringify(items.map(row => row.id))] : scope;
-    const [jobs, readiness, queueStats, sharedQueue] = await Promise.all([
+    const [jobs, readiness, queueStats, ownQueue] = await Promise.all([
       db.prepare(`
         SELECT ${liveColumns}, ${materialAnalysisProjection("analysis_jobs")},
           (SELECT COUNT(*) FROM analysis_model_calls calls WHERE calls.job_id = analysis_jobs.id) AS model_call_count,
@@ -181,28 +181,17 @@ export async function GET(request: Request) {
         )
         WHERE started_at IS NOT NULL
       `).bind(organizationId, projectId).first<{ sample_count: number; average_seconds: number | null }>(),
-      readSharedQueue(),
+      readOwnQueue(),
     ]);
     return Response.json({
       page, hasMore: videos.results.length > limit,
       videos: items.map(row => ({ ...row, ...libraryCoverFields(row, row.library_entry_id, organizationId, projectId) })),
       jobs: jobs.results.map(row => listJob(row, queueNow)), canWrite: canWriteProjectAccess(access),
-      queue: { sampleCount: queueStats?.sample_count ?? 0, averageSeconds: queueStats?.average_seconds ?? null, waitingCount: sharedQueue?.waiting_count ?? 0, runningCount: sharedQueue?.running_count ?? 0,
-        stoppingCount: sharedQueue?.stopping_count ?? 0, ownCount: sharedQueue?.own_count ?? 0, outstandingCount: sharedQueue?.outstanding_count ?? 0, userLimit: 10, hostLimit: 50, concurrency: 1 },
+      queue: { sampleCount: queueStats?.sample_count ?? 0, averageSeconds: queueStats?.average_seconds ?? null, waitingCount: ownQueue?.waiting_count ?? 0, runningCount: ownQueue?.running_count ?? 0,
+        stoppingCount: ownQueue?.stopping_count ?? 0, ownCount: ownQueue?.own_count ?? 0, outstandingCount: ownQueue?.outstanding_count ?? 0, userLimit: 10 },
       service: {
-        credentialConfigured: readiness.credentialConfigured,
-        modelConfigured: readiness.modelConfigured,
-        publicLinkCookieConfigured: readiness.publicLinkCookieConfigured,
+        available: Boolean(!readiness.mediaDisabled && readiness.credentialConfigured && readiness.analyzerOnline && readiness.modelConfigured),
         uploadedCookieConfigured: readiness.uploadedCookieConfigured,
-        publicLinkAuthenticationMode: readiness.publicLinkAuthenticationMode,
-        browserLoginStatus: readiness.browserLoginStatus,
-        browserLoginDetected: readiness.browserLoginDetected,
-        browserLoginBrowser: readiness.browserLoginBrowser,
-        browserLoginCheckedAt: readiness.browserLoginCheckedAt,
-        browserLoginMessage: readiness.browserLoginMessage,
-        cookieUpdatedAt: readiness.cookieUpdatedAt,
-        analyzerOnline: readiness.analyzerOnline,
-        lastWorkerHeartbeat: readiness.lastWorkerHeartbeat,
         checkedAt: readiness.checkedAt,
         canManageCookies: canWriteProjectAccess(access),
       },

@@ -30,8 +30,8 @@ type Project = { id: string; name: string };
 type UploadEstimate = { name: string; durationSeconds: number | null };
 type Video = VideoPlatformInfo & { analysis_id?: string | null; id: string; platform: string; source_type: string; source_url: string | null; title: string | null; status: string; error_message: string | null; created_at: string; filename?: string | null; size_bytes?: number | null; is_reference?: number | boolean };
 type Job = Partial<Parameters<typeof materialCardState>[0]> & { missing_report_modules?: string[] | null; model_call_count?: number; model_unknown_usage_count?: number; enqueued_at?: string; id: string; video_id: string; status: string; analysis_profile: string; visual_analysis_mode?: VisualAnalysisMode; visual_sampling_level?: VisualSamplingLevel | null; execution_mode?: AnalysisExecutionMode; collection_mode?: AnalysisCollectionMode; progress: number; current_stage: string | null; error_code: string | null; error_message: string | null; retry_count: number; lease_expires_at: string | null; checkpoint_stage: string | null; checkpoint_updated_at: string | null; resume_count: number; taskProgress?: TaskProgressSnapshot; segment_progress?: { total: number; completed: number; failed: number; inProgress: number; remaining: number; segments: Array<{ windowKey: string; index: number; startMs: number; endMs: number; status: "pending" | "in_progress" | "completed" | "failed"; attempts: number; error: string | null }> } | null; created_at: string; updated_at: string };
-type ServiceStatus = { checkedAt: string; credentialConfigured: boolean; modelConfigured: boolean; publicLinkCookieConfigured: boolean; uploadedCookieConfigured: boolean; publicLinkAuthenticationMode: "anonymous" | "browser" | "cookie_file" | "none"; browserLoginStatus: "logged_in" | "not_logged_in" | "unavailable" | "disabled" | "checking" | "unknown"; browserLoginDetected: boolean; browserLoginBrowser: string | null; browserLoginCheckedAt: string | null; browserLoginMessage: string | null; cookieUpdatedAt: string | null; canManageCookies: boolean; analyzerOnline: boolean; lastWorkerHeartbeat: string | null };
-type QueueStatus = { sampleCount: number; averageSeconds: number | null; waitingCount: number; runningCount: number; stoppingCount: number; ownCount: number; outstandingCount: number; userLimit: number; hostLimit: number };
+type ServiceStatus = { checkedAt: string; available: boolean; uploadedCookieConfigured: boolean; canManageCookies: boolean };
+type QueueStatus = { sampleCount: number; averageSeconds: number | null; waitingCount: number; runningCount: number; stoppingCount: number; ownCount: number; outstandingCount: number; userLimit: number };
 type VideoListResponse = { progressOnly?: false; page: number; hasMore: boolean; videos: Video[]; jobs: Job[]; canWrite: boolean; service: ServiceStatus; queue: QueueStatus }
   | { progressOnly: true; checkedAt: string; jobs: Job[]; canWrite: boolean; queue: Partial<QueueStatus> };
 
@@ -41,28 +41,28 @@ const resumableCheckpointStages = new Set(["transcript_ready", "evidence_ready",
 const activeJobStatuses = new Set(["pending", "queued", "downloading", "processing", "transcribing", "extracting", "analyzing"]);
 const profileLabels: Record<string, string> = { standard: "标准模式", max: "最高能力", economy: "历史经济", deep: "历史深度" };
 const errorGuidance: Record<string, string> = {
-  ANALYZER_CONTROL_UNAVAILABLE: "分析服务暂时无法确认任务执行权，已停止处理。请检查主机服务和网络，再从已有检查点重试。",
-  ANALYZER_HEARTBEAT_UNAVAILABLE: "分析服务心跳请求没有取得回执，请检查主机服务后重试。",
-  CONTROL_CHECK_TIMEOUT: "分析服务执行权检查请求超时，请检查主机服务后重试。",
-  SOURCE_PERSISTENCE_FAILED: "原片已经取得，但保存未完成。请检查主机服务、磁盘和网络后重试。",
-  ANALYZER_STAGE_TIMEOUT: "当前阶段超过时限，处理进程已回收。检查主机资源和视频时长后，可从已有检查点重试。",
+  ANALYZER_CONTROL_UNAVAILABLE: "分析暂不可用，请稍后重试。",
+  ANALYZER_HEARTBEAT_UNAVAILABLE: "任务连接中断，请稍后重试。",
+  CONTROL_CHECK_TIMEOUT: "任务状态确认超时，请稍后重试。",
+  SOURCE_PERSISTENCE_FAILED: "原片保存未完成，请检查素材空间或联系技术支持。",
+  ANALYZER_STAGE_TIMEOUT: "当前阶段耗时过长，可从已有检查点重试。",
   ANALYZER_TASK_TIMEOUT: "本条分析超过总时限，后续任务会继续。请检查长视频的处理预算后再重试。",
-  ANALYZER_PROCESS_CRASHED: "处理进程异常退出，后续任务会继续。请查看主机内存、磁盘和分析日志。",
-  ANALYZER_PROCESS_START_FAILED: "处理进程未能启动，请检查主机分析日志和 Python 依赖。",
-  ANALYZER_RECOVERY_EXHAUSTED: "连续三次执行中断，已停止自动恢复。请检查主机和网络后手动重试，已有检查点会保留。",
+  ANALYZER_PROCESS_CRASHED: "本次任务意外中断，请重试或联系技术支持。",
+  ANALYZER_PROCESS_START_FAILED: "分析暂不可用，请稍后重试或联系技术支持。",
+  ANALYZER_RECOVERY_EXHAUSTED: "连续三次执行中断，已停止自动恢复。请手动重试，已有检查点会保留。",
   ANALYSIS_PARTIAL: "已完成内容会保留。打开报告查看待补部分，可从有效检查点继续。",
   ANALYZER_COOKIE_REQUIRED: "请在视频分析页上传当前公司的抖音 Cookie，再选择 Cookie 采集重试。",
   DOUYIN_COOKIE_EXPIRED: "Cookie 登录状态可能已失效，请重新导出并更新当前公司的 Cookie 后重试。",
   DOUYIN_ACCESS_REJECTED: "请稍后重试。若公开视频仍无法匿名访问，可上传原视频；需要登录或验证码的页面无法自动采集。",
-  DOUYIN_BROWSER_UNAVAILABLE: "请运行 tools\\setup-analyzer.bat 安装或修复独立 Chromium 采集环境，然后重启分析服务。",
+  DOUYIN_BROWSER_UNAVAILABLE: "链接采集暂不可用，请稍后重试或直接上传原片。",
   DOUYIN_COOKIE_INVALID: "Cookie 文件不可用，请重新导出 Netscape 格式的 cookies.txt 并上传。",
-  SOURCE_NETWORK_FAILED: "请检查分析主机网络，稍后重试；无法访问时可直接上传原视频。",
+  SOURCE_NETWORK_FAILED: "网络连接未完成，请稍后重试；无法访问时可直接上传原视频。",
   SOURCE_RATE_LIMITED: "请暂停密集重试，稍后再试；持续出现时联系管理员检查抖音访问状态。",
   SOURCE_UNAVAILABLE: "请确认原链接在浏览器能正常播放，视频可能已删除或被设为不可访问。",
   SOURCE_DOWNLOAD_FAILED: "请确认原视频为可公开访问的单条抖音视频；稍后重试，或直接上传原文件。",
-  SOURCE_PUBLISH_FAILED: "采集文件保存失败，请先检查分析主机的磁盘空间、目录权限和本机分析日志；修复后再试，或上传原文件继续。",
-  SOURCE_INTERNAL_ERROR: "采集服务出现内部异常，请联系管理员查看本机分析日志；可先上传原文件继续，不必反复更换视频链接。",
-  SOURCE_RUNTIME_UNAVAILABLE: "请运行 tools\\setup-analyzer.bat 安装或修复独立 Chromium、Node 和 FFmpeg，然后重启分析服务。",
+  SOURCE_PUBLISH_FAILED: "采集文件保存失败，请稍后重试或上传原文件。",
+  SOURCE_INTERNAL_ERROR: "采集服务出现内部异常，请联系技术支持；可先上传原文件继续，不必反复更换视频链接。",
+  SOURCE_RUNTIME_UNAVAILABLE: "链接采集暂不可用，请稍后重试或直接上传原片。",
   MEDIA_PROCESSING_FAILED: "媒体格式处理失败，可重新上传 MP4、MP3 或 WAV 后再试。",
   TRANSCRIPTION_FAILED: "语音转写没有完成，可重试；持续失败时建议先转为清晰音频。",
   VISUAL_EXTRACTION_FAILED: "关键画面提取失败，可重试；纯音频建议直接使用音频上传。",
@@ -72,7 +72,7 @@ const errorGuidance: Record<string, string> = {
   MODEL_RATE_LIMITED: "模型服务正在限流，稍等几分钟后重试即可。",
   MODEL_EVIDENCE_MISMATCH: "引用自动校正已经启用，请点击“从检查点继续”；无需重新下载或转写。",
   MODEL_EVIDENCE_UNAVAILABLE: "没有可追溯的字幕或画面文字，建议上传带清晰语音的视频或音频。",
-  MODEL_REQUEST_FAILED: "检查系统设置中的模型名称、地址和密钥后重试。",
+  MODEL_REQUEST_FAILED: "请管理员核对公司设置中的模型名称、地址和密钥后重试。",
   WORKER_PROCESSING_FAILED: "后台处理遇到未知错误，可先重试；再次失败时保留此错误信息。",
 };
 
@@ -80,7 +80,7 @@ function visibleJobError(job: Job) {
   if (job.status === "partial" && job.error_code === "ANALYSIS_PARTIAL") return "报告部分完成，打开报告可查看已完成内容和待补模块。";
   if (job.error_code && ["DOUYIN_ACCESS_REJECTED", "DOUYIN_BROWSER_UNAVAILABLE", "DOUYIN_COOKIE_INVALID", "SOURCE_NETWORK_FAILED", "SOURCE_RATE_LIMITED", "SOURCE_UNAVAILABLE"].includes(job.error_code)) return job.error_message;
   if (job.progress === 18 && (job.error_message?.includes("[WinError 2]") || job.error_message?.includes("executable was not found"))) {
-    return "分析主机没有找到 FFmpeg/ffprobe 媒体运行时。";
+    return "暂时无法处理该媒体文件。";
   }
   const mediaFailure = mediaErrorPresentation(job);
   if (mediaFailure) return mediaFailure.message;
@@ -101,7 +101,7 @@ function visibleJobError(job: Job) {
 
 function guidanceForJob(job: Job) {
   if (job.progress === 18 && (job.error_message?.includes("[WinError 2]") || job.error_message?.includes("executable was not found"))) {
-    return "请在运行局域网服务的主机上双击 tools\\setup-analyzer.bat 修复媒体运行时，重启局域网服务后再点重试。";
+    return "请联系技术支持处理媒体运行环境后重试。";
   }
   const mediaFailure = mediaErrorPresentation(job);
   if (mediaFailure) return mediaFailure.guidance;
@@ -130,9 +130,9 @@ function queueLabel(job: Job, _jobs: Job[], queue: QueueStatus | null) {
   if (job.status === "pending" || expired) {
     const counts = queue ? `：${queue.waitingCount} 个等待，${queue.runningCount} 个处理中` : "";
     const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(job.enqueued_at || job.created_at)) / 60_000));
-    return `${expired ? "等待服务恢复 · " : ""}主机共享队列${counts}（包含其他项目） · 入队至今 ${minutes < 1 ? "不足 1" : minutes} 分钟`;
+    return `${expired ? "等待服务恢复 · " : ""}本项目中你的任务${counts} · 入队至今 ${minutes < 1 ? "不足 1" : minutes} 分钟`;
   }
-  if (!queue?.averageSeconds || queue.sampleCount < 1) return "主机正在处理此任务";
+  if (!queue?.averageSeconds || queue.sampleCount < 1) return "任务处理中";
   return `同项目近期单条处理耗时${durationLabel(queue.averageSeconds)}，排队时间另计`;
 }
 
@@ -297,7 +297,7 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
       if (taskReader.current !== requestedScope) return;
       requestedScope?.reader.invalidate(); appendCreated(body); formElement.reset(); setTranscriptReviewEnabled(false);
       void loadVideos(organizationId, projectId).catch(() => undefined);
-      setSubmitMessage(body.reused ? "该视频已有分析记录，已直接复用到当前项目。" : "已加入主机共享队列，将逐条处理。页面会自动更新进度，完成后可直接查看结果。");
+      setSubmitMessage(body.reused ? "该视频已有分析记录，已直接复用到当前项目。" : "已加入分析队列，将逐条处理。页面会自动更新进度，完成后可直接查看结果。");
     } catch (reason) { if (taskReader.current === requestedScope) setError(reason instanceof Error ? reason.message : "链接入库失败，请稍后重试。"); }
     finally { setSubmissionKind(null); }
   }
@@ -314,7 +314,7 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
       if (!response.ok) throw new Error(await readError(response));
       const body = await response.json() as { configured: boolean; updatedAt: string; cookieCount: number };
       if (taskReader.current !== requestedScope) return;
-      setService((current) => current ? { ...current, uploadedCookieConfigured: true, cookieUpdatedAt: body.updatedAt } : current);
+      setService((current) => current ? { ...current, uploadedCookieConfigured: true } : current);
       setCookieMessage(`Cookie 已更新，共导入 ${body.cookieCount} 条抖音记录。请删除下载目录中的原始 cookies.txt。`);
     } catch (reason) { if (taskReader.current === requestedScope) setError(reason instanceof Error ? reason.message : "Cookie 更新失败，请重新导出后再试。"); }
     finally { input.value = ""; if (taskReader.current === requestedScope) setCookieUpdating(false); }
@@ -327,7 +327,7 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
     setUploadProgress("");
     if (files.length > 10) {
       input.value = "";
-      setError("每批最多选择 10 个文件，请分批提交。主机会逐条处理。");
+      setError("每批最多选择 10 个文件，请分批提交。系统会逐条处理。");
       setUploadEstimates([]);
       setInspectingFiles(false);
       return;
@@ -353,7 +353,7 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
       const response = await scopedFetch("/api/analyzer/cookies", { method: "DELETE", headers: { "x-organization-id": organizationId, "x-project-id": projectId } });
       if (!response.ok) throw new Error(await readError(response));
       if (taskReader.current !== requestedScope) return;
-      setService((current) => current ? { ...current, uploadedCookieConfigured: false, cookieUpdatedAt: null } : current);
+      setService((current) => current ? { ...current, uploadedCookieConfigured: false } : current);
       setCookieMessage("系统中保存的抖音 Cookie 已清除。浏览器下载目录中的原始 cookies.txt 受系统保护，请手动删除。");
     } catch (reason) { if (taskReader.current === requestedScope) setError(reason instanceof Error ? reason.message : "Cookie 清除失败，请稍后再试。"); }
     finally { if (taskReader.current === requestedScope) setCookieDeleting(false); }
@@ -458,11 +458,11 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
   if (loading) return <div className="management-state" role="status">正在载入视频分析空间…</div>;
   if (error && organizations.length === 0) return <div className="management-state error-state"><strong>暂时无法进入视频分析</strong><p>{error}</p><small>请确认本地身份已启用，并先创建公司与企业空间。</small></div>;
   if (!organizationId) return <div className="empty-panel"><h2>请先创建公司和企业空间</h2><p>视频和分析记录按企业空间管理。</p><Link className="primary-button link-button" href="/projects">管理企业空间</Link></div>;
-  const baseServiceReady = Boolean(service?.analyzerOnline && service.credentialConfigured && service.modelConfigured);
+  const baseServiceReady = Boolean(service?.available);
   const anonymousCollection = collectionMode === "anonymous";
   const uploadedCookieReady = service?.uploadedCookieConfigured === true;
   const linkAnalysisReady = Boolean(baseServiceReady && (anonymousCollection || uploadedCookieReady && !cookieUpdating && !cookieDeleting));
-  const linkButtonLabel = submissionKind === "link" ? "正在启动分析…" : !service?.credentialConfigured ? "分析服务凭据未配置" : !service?.modelConfigured ? "请先配置分析模型" : !service?.analyzerOnline ? "分析服务未连接" : !anonymousCollection && !uploadedCookieReady ? "请先上传 Cookie" : "一键开始分析";
+  const linkButtonLabel = submissionKind === "link" ? "正在启动分析…" : !baseServiceReady ? "分析暂不可用" : !anonymousCollection && !uploadedCookieReady ? "请先上传 Cookie" : "一键开始分析";
   const profileDescription = analysisProfile === "standard"
     ? "适合日常分析：先校正主稿，再从四个方面生成一份带依据的报告。"
     : "适合重点样本：文字分析预算更充足，仍从四个方面生成一份带依据的报告。";
@@ -494,7 +494,7 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
       {cookieMessage && <div className="analysis-submit-notice" role="status">{cookieMessage}</div>}
       {!projectId ? <div className="empty-panel"><h2>请选择企业空间</h2><p>分析任务和报告归属于所选空间。</p><Link className="primary-button link-button" href="/projects">管理企业空间</Link></div> : <>
       <article hidden style={{ display: "none" }} className="panel pipeline-panel"><div className="panel-heading"><div><p className="section-kicker">异步分析流水线</p><h2>网页请求只负责入库，计算任务分阶段执行</h2></div><span className="status neutral">可重试 · 可追溯</span></div><ol>{stages.map((stage, index) => <li key={stage}><span>{index + 1}</span><strong>{stage}</strong>{index < stages.length - 1 && <i aria-hidden="true" />}</li>)}</ol></article>
-    {canWrite && <aside className="analysis-ingest analysis-ingest-top"><article hidden style={{ display: "none" }} className="create-panel" aria-live="polite"><h2>主机共享分析队列</h2><p>多人可以同时提交，主机每次分析 1 条。每批最多 10 条，个人未结束任务最多 10 条，主机最多 50 条。</p>{queue && <p>你的任务 {queue.ownCount} / {queue.userLimit} · 主机任务 {queue.outstandingCount} / {queue.hostLimit}<br />等待 {queue.waitingCount} 条 · 处理中 {queue.runningCount} 条 · 释放资源中 {queue.stoppingCount} 条</p>}<p>已成功提交的文件会继续处理。等待时间受视频时长、主机配置和模型响应影响。</p></article><article hidden style={{ display: "none" }} className="analysis-profile-panel"><label>分析档位<select value={analysisProfile} onChange={(event) => updateAnalysisProfile(event.target.value as AnalysisProfile)}><option value="standard">标准模式 · 推荐</option><option value="max">最高能力模式</option></select></label><p>{profileDescription}</p><div className="analysis-preflight-budget" aria-live="polite"><span>首次文字预算参考 <strong>{shortVideoBudget.initialTextTokensEstimate.toLocaleString()} Token</strong></span><span>短视频文字预算参考（含可能重试） <strong>{shortVideoBudget.retryTextTokensEstimate.toLocaleString()} Token</strong></span><span>报告流程 <strong>主稿校正与四方面分析</strong></span><span>画面采样 <strong>{visualSamplingLevelLabels[visualSamplingLevel]}</strong></span><span>图像理解用量 <strong>另计，以实际回执为准</strong></span></div></article>
+    {canWrite && <aside className="analysis-ingest analysis-ingest-top"><article hidden style={{ display: "none" }} className="analysis-profile-panel"><label>分析档位<select value={analysisProfile} onChange={(event) => updateAnalysisProfile(event.target.value as AnalysisProfile)}><option value="standard">标准模式 · 推荐</option><option value="max">最高能力模式</option></select></label><p>{profileDescription}</p><div className="analysis-preflight-budget" aria-live="polite"><span>首次文字预算参考 <strong>{shortVideoBudget.initialTextTokensEstimate.toLocaleString()} Token</strong></span><span>短视频文字预算参考（含可能重试） <strong>{shortVideoBudget.retryTextTokensEstimate.toLocaleString()} Token</strong></span><span>报告流程 <strong>主稿校正与四方面分析</strong></span><span>画面采样 <strong>{visualSamplingLevelLabels[visualSamplingLevel]}</strong></span><span>图像理解用量 <strong>另计，以实际回执为准</strong></span></div></article>
       <div className="analysis-intake-methods">
         <form id="analysis-link-intake" className="analysis-intake-form" onSubmit={submitUrl} aria-labelledby="analysis-link-title">
           <header className="analysis-intake-heading">
@@ -606,7 +606,7 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
           const guidance = job && !reportGenerated && !missingModules?.length ? guidanceForJob(job) : "";
           const errorMessage = reportGenerated ? "" : missingModules?.length ? `待生成：${missingModules.join("、")}` : job ? visibleJobError(job) : video.error_message || "";
           const taskProgress = job && !job.is_imported_job && !missingReport ? <TaskProgress compact className="analysis-task-progress" task={reportGenerated ? { ...job, status: "completed", current_stage: "报告已生成" } : job} connection={taskConnection} snapshotAt={taskSnapshotTimes[job.id] ?? null} onRefresh={() => { void loadVideos(organizationId, projectId).catch(() => undefined); }}>
-              {stale && <p className="job-timing">最近后台心跳已过期，可以从已保存进度恢复。</p>}
+              {stale && <p className="job-timing">任务连接已中断，可以从已保存进度恢复。</p>}
               {resumableCheckpointStages.has(job.checkpoint_stage ?? "") && !["completed", "partial"].includes(job.status) && <p className="job-checkpoint">{job.checkpoint_stage === "transcript_ready" ? "已保存原片与口播稿 · 恢复时跳过采集和转写" : "已保存分析检查点 · 重试会跳过已完成分段"}</p>}
               {job.segment_progress && !["completed", "partial"].includes(job.status) && <p className="job-timing">长视频分段：已完成 {job.segment_progress.completed} / {job.segment_progress.total} · 剩余 {job.segment_progress.remaining}{job.segment_progress.failed ? ` · 失败 ${job.segment_progress.failed}` : ""}</p>}
               {timing && !stale && <p className="job-timing">{timing}</p>}

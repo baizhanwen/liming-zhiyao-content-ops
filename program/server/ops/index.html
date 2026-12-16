@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>平台运维 · 利明智耀</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header><div class="bar frame">
+    <div class="brand"><img src="/favicon.svg" width="31" height="31" alt="">利明智耀<span>平台运维</span></div>
+    <nav hidden aria-label="运维后台">
+      <button data-tab="overview" aria-current="page">运行概览</button>
+      <button data-tab="events">服务事件</button>
+      <button data-tab="audit">操作审计</button>
+    </nav>
+    <div class="person"><span id="identity">内部工作区</span><button hidden id="logout" class="quiet">退出</button></div>
+  </div></header>
+  <main id="gate">
+    <section class="panel access">
+      <div class="login-heading">
+        <h1 id="title">运维登录</h1>
+        <p id="intro">请使用独立运维账号和验证器动态码登录。</p>
+      </div>
+      <form id="login">
+        <label>运维账号<input name="name" required autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32"></label>
+        <label>密码<input name="password" type="password" required maxlength="128" autocomplete="current-password"></label>
+        <label>验证器动态码<input name="otp" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="6 位数字" autocomplete="one-time-code"></label>
+        <button class="primary">登录后台</button>
+      </form>
+      <form id="pair" hidden>
+        <label>一次性激活码<input name="ticket" type="password" required maxlength="64" autocomplete="off" placeholder="由服务器管理员发放"></label>
+        <button class="primary">绑定验证器</button>
+      </form>
+      <form id="activate" hidden>
+        <input type="text" id="setupName" name="name" autocomplete="username" hidden readonly>
+        <div class="pairbox"><img id="qr" alt="用于绑定验证器的二维码">
+          <div><strong id="pairName"></strong><p>在验证器中扫码，或手动输入下方密钥。请勿分享截图。</p><code id="secret"></code></div>
+        </div>
+        <label>设置密码<input name="password" type="password" minlength="12" maxlength="128" required autocomplete="new-password" placeholder="至少 12 位"></label>
+        <label>确认密码<input name="confirm" type="password" required maxlength="128" autocomplete="new-password"></label>
+        <label>验证器动态码<input name="otp" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code"></label>
+        <button class="primary">激活并登录</button>
+      </form>
+      <p class="error" role="alert" id="gateError"></p>
+      <button id="switch" class="link">首次使用或重置账号，前往激活</button>
+    </section>
+  </main>
+  <main class="frame" id="console" hidden>
+    <div class="heading">
+      <div><h1 id="screen">运行概览</h1><p id="stamp"></p></div>
+      <button class="quiet" id="refresh">刷新</button>
+    </div>
+    <p class="error" id="message" role="alert"></p>
+    <section id="overview">
+      <div class="metrics">
+        <article class="panel metric"><h2>CPU 使用率</h2><strong id="cpu">—</strong><p id="cpuHint"></p><canvas id="cpuPlot" width="480" height="85" aria-label="CPU 使用率趋势"></canvas></article>
+        <article class="panel metric"><h2>内存使用率</h2><strong id="memory">—</strong><p id="memHint"></p><canvas id="memPlot" width="480" height="85" aria-label="内存使用率趋势"></canvas></article>
+        <article class="panel metric"><h2>媒体盘使用率</h2><strong id="disk">—</strong><p id="diskHint"></p><progress id="diskBar" max="100" aria-label="磁盘使用率"></progress></article>
+      </div>
+      <div class="columns">
+        <article class="panel"><div class="row"><h2>服务状态</h2><small id="mode"></small></div><div id="services"></div></article>
+        <article class="panel"><div class="row"><h2>视频分析队列</h2><small>全平台</small></div>
+          <div id="queue"></div>
+          <div id="alerts" aria-live="polite"></div>
+        </article>
+      </div>
+      <article id="controls" class="panel" hidden>
+        <div class="row"><h2 id="controlHeading">服务管理</h2><small>操作需验证动态码</small></div>
+        <div class="actions"></div><p id="result" role="status"></p>
+      </article>
+      <article id="environment" class="panel" hidden><div class="row"><h2>本机分析环境</h2><button class="quiet" id="inspect">查看检测结果</button></div><div id="checks"></div></article>
+    </section>
+    <section id="records" class="panel" hidden>
+      <div class="row"><h2 id="recordsTitle"></h2><small>最近 100 条</small></div>
+      <div class="table"><table><thead id="labels"></thead><tbody id="rows"></tbody></table></div>
+      <p id="empty" hidden>暂无记录。</p>
+    </section>
+  </main>
+  <dialog id="confirm"><form id="operation">
+    <h2 id="opName"></h2><p id="warning"></p>
+    <label>新的验证器动态码<input name="otp" required pattern="[0-9]{6}" maxlength="6" inputmode="numeric" autocomplete="one-time-code"></label>
+    <small>如果刚刚登录，请等待验证器显示下一组动态码。</small>
+    <p class="error" id="controlError" role="alert"></p>
+    <div class="actions"><button type="button" id="cancel" class="quiet">取消</button><button class="primary">确认操作</button></div>
+  </form></dialog>
+</body>
+</html>

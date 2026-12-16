@@ -15,19 +15,19 @@ const updateSchema = z.object({
 
 export async function GET(request: Request) {
   const identity = await readRequestIdentity(request);
-  if (!identity) return apiError("AUTH_REQUIRED", "请先登录后再访问系统运营中心。", 401);
+  if (!identity) return apiError("AUTH_REQUIRED", "请先登录后再访问公司设置。", 401);
   const organizationId = new URL(request.url).searchParams.get("organizationId")?.trim() ?? "";
   if (!organizationId) return apiError("ORGANIZATION_REQUIRED", "缺少公司范围。", 400);
   try {
     const access = await getOrganizationAccess(identity.authSubject, organizationId);
     if (!access) return apiError("ACCESS_DENIED", "无权访问该公司的运行数据。", 403);
-    if (access.organizationRole !== "admin") return apiError("ADMIN_REQUIRED", "只有公司管理员可以查看系统运行、配额和完整审计。", 403);
+    if (access.organizationRole !== "admin") return apiError("ADMIN_REQUIRED", "只有公司管理员可以查看本公司用量、配额和审计记录。", 403);
     const user = await ensureUser(identity);
     const db = getD1();
     const now = new Date();
     const since24h = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
     const staleBefore = new Date(now.getTime() - 10 * 60 * 1000).toISOString();
-    const [organization, capacity, usage, failedJobs, staleJobs, failedModels, failedPublications, overdueReviews, recentAudit, lastWorkerHeartbeat, localPasswordConfigured, latestVisionProbe] = await Promise.all([
+    const [organization, capacity, usage, failedJobs, staleJobs, failedModels, failedPublications, overdueReviews, recentAudit, localPasswordConfigured, latestVisionProbe] = await Promise.all([
       db.prepare("SELECT id, name, slug, status, created_at, updated_at FROM organizations WHERE id = ?").bind(organizationId).first<Record<string, unknown>>(),
       getOrganizationCapacity(organizationId, user.id),
       readOrganizationUsage(organizationId),
@@ -39,15 +39,14 @@ export async function GET(request: Request) {
       db.prepare(`SELECT a.id, a.action, a.target_type, a.target_id, a.project_id, a.metadata_json, a.created_at, u.email AS actor_email, p.name AS project_name
         FROM audit_logs a INNER JOIN users u ON u.id = a.actor_user_id LEFT JOIN projects p ON p.id = a.project_id
         WHERE a.organization_id = ? ORDER BY a.created_at DESC LIMIT 30`).bind(organizationId).all(),
-      db.prepare("SELECT MAX(last_seen_at) AS value FROM analyzer_workers WHERE status = 'online'").first<{ value: string | null }>(),
       hasLocalPassword(user.id),
       db.prepare("SELECT metadata_json FROM audit_logs WHERE organization_id = ? AND action = 'model.vision_probe' AND target_id = 'visualUnderstanding' ORDER BY created_at DESC LIMIT 1").bind(organizationId).first<{ metadata_json: string }>(),
     ]);
 
     const alerts: Array<{ code: string; severity: "warning" | "critical"; title: string; message: string }> = [];
     const failedJobCount = failedJobs?.value ?? 0;
-    if (deliveryPlan.features.videoAnalysis && failedJobCount >= capacity.failed_job_alert_threshold) alerts.push({ code: "FAILED_ANALYSIS_JOBS", severity: "critical", title: "分析任务失败偏多", message: `过去 24 小时有 ${failedJobCount} 个分析任务失败，请检查分析服务和模型配置。` });
-    if (deliveryPlan.features.videoAnalysis && (staleJobs?.value ?? 0) > 0) alerts.push({ code: "STALE_ANALYSIS_JOBS", severity: "critical", title: "分析任务失去心跳", message: `${staleJobs?.value ?? 0} 个任务超过 10 分钟没有心跳。` });
+    if (deliveryPlan.features.videoAnalysis && failedJobCount >= capacity.failed_job_alert_threshold) alerts.push({ code: "FAILED_ANALYSIS_JOBS", severity: "critical", title: "分析任务失败偏多", message: `过去 24 小时有 ${failedJobCount} 个分析任务失败，请核对本公司模型配置或联系技术支持。` });
+    if (deliveryPlan.features.videoAnalysis && (staleJobs?.value ?? 0) > 0) alerts.push({ code: "STALE_ANALYSIS_JOBS", severity: "critical", title: "分析任务长时间未更新", message: `${staleJobs?.value ?? 0} 个任务超过 10 分钟没有进度。` });
     if ((failedModels?.value ?? 0) > 0) alerts.push({ code: "FAILED_MODEL_CALLS", severity: "warning", title: "内容模型调用失败", message: `过去 24 小时有 ${failedModels?.value ?? 0} 次模型调用失败。` });
     if ((failedPublications?.value ?? 0) > 0) alerts.push({ code: "FAILED_PUBLICATIONS", severity: "warning", title: "发布记录存在失败", message: `过去 24 小时有 ${failedPublications?.value ?? 0} 条发布记录失败。` });
     if ((overdueReviews?.value ?? 0) > 0) alerts.push({ code: "OVERDUE_REVIEWS", severity: "warning", title: "审核已经逾期", message: `${overdueReviews?.value ?? 0} 条待审核内容超过截止时间。` });
@@ -66,20 +65,14 @@ export async function GET(request: Request) {
       try { visualProbe = JSON.parse(latestVisionProbe.metadata_json); } catch { visualProbe = null; }
     }
     const modelServices = readModelServiceStatuses(runtime as unknown as Record<string, unknown>, { visualProbe });
-    const workerLastSeen = lastWorkerHeartbeat?.value ?? null;
-    const analyzerOnline = Boolean(workerLastSeen && new Date(workerLastSeen).getTime() >= Date.now() - 20_000);
     const contentModelConfigured = modelServices.contentGeneration.configured;
     return Response.json({
       organization, organizationRole: access.organizationRole, capacity, usage, alerts,
       license: { planCode: deliveryPlan.code, planName: deliveryPlan.name, deliveryMode: deliveryPlan.deliveryMode, features: deliveryPlan.features },
       services: {
-        database: "ready",
-        analyzerCredentialConfigured: Boolean(runtime.ANALYZER_SERVICE_TOKEN?.trim()),
-        analyzerOnline,
         contentModelConfigured,
         models: modelServices,
         localPasswordConfigured,
-        lastWorkerHeartbeat: workerLastSeen,
       },
       recentAudit: recentAudit.results,
     });
