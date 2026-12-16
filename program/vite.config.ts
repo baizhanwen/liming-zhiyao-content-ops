@@ -59,6 +59,7 @@ export default defineConfig(async ({ command }) => {
   // Server builds use the native Node entry and never start a Worker emulator.
   if (command === "build" && process.env.LIMING_SERVER_BUILD === "1") {
     return {
+      define: { __LIMING_SELF_HOSTED__: "true" },
       resolve: {
         alias: { "cloudflare:workers": fileURLToPath(new URL("./server/bindings.mjs", import.meta.url)) },
       },

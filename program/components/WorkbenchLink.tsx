@@ -13,7 +13,7 @@ export type WorkbenchLinkProps = Omit<ComponentPropsWithRef<"a">, "href"> & {
   onNavigationEnd?: () => void;
 };
 
-export function WorkbenchLink({ href, replace, scroll, shallow, moduleNavigation, onNavigationStart, onNavigationEnd, onClick, ...props }: WorkbenchLinkProps) {
+export function WorkbenchLink({ href, replace, scroll, shallow, moduleNavigation, onNavigationStart, onNavigationEnd, onClick, children, ...props }: WorkbenchLinkProps) {
   function openLink(event: MouseEvent<HTMLAnchorElement>) {
     onClick?.(event);
     const anchor = event.currentTarget;
@@ -30,5 +30,5 @@ export function WorkbenchLink({ href, replace, scroll, shallow, moduleNavigation
     navigateWorkbench(destination.href, { replace, scroll, shallow, moduleNavigation, onNavigationStart, onNavigationEnd });
   }
 
-  return <a {...props} href={href} onClick={openLink} />;
+  return <a {...props} href={href} onClick={openLink}>{children}</a>;
 }

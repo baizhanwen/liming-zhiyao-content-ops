@@ -83,6 +83,7 @@ test("a healthy page change uses the router and a repeat click stays on the curr
   f.navigateWorkbench(destination, options);
   assert.equal(f.routerRequests.length, 1);
   const { resolve, reject, ...request } = f.routerRequests[0];
+  assert.equal(typeof reject, "function");
   assert.deepEqual(request, { path: destination, mode: "replace", scroll: false, transition: true });
   assert.deepEqual(events, ["start"]);
   f.commit(destination);

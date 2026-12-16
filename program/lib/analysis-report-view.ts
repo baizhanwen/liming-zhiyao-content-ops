@@ -1,5 +1,6 @@
 import { readUnifiedReport, unifiedModuleKeys, type UnifiedModuleKey } from "./unified-report";
 import { readContentAnalysis, getDimensionLabel, getTagLabel, contentTaxonomy, type ContentClassification, type ContentEvidence } from "./video-content-analysis";
+import { projectedAnalysisNeedsReview } from "./analysis-quality";
 import { isActiveAnalysisDimension } from "./content-report-contract";
 
 export const reportModuleNames: Record<UnifiedModuleKey, string> = {
@@ -28,7 +29,7 @@ export type ReportClassificationView = {
 };
 export type ReportSectionView = { key: UnifiedModuleKey; name: string; status: string; reason: string | null; findings: ReportFindingView[]; classifications: ReportClassificationView[] };
 export type ScriptReviewView = { sourceId: string; startMs: number; endMs: number; original: string; candidate: string | null; reason: string };
-export type AnalysisReportView = { legacy: boolean; invalid: boolean; complete: boolean; summary: string; sections: ReportSectionView[]; script: string[]; scriptStatus: string; scriptOrganized: boolean; scriptFallbackNote: string | null; reviews: ScriptReviewView[]; changes: Array<{ sourceId: string; before: string; after: string; evidenceIds: string[]; basis?: string }>; evidence: ContentEvidence[]; content: ReturnType<typeof readContentAnalysis>; unified: ReturnType<typeof readUnifiedReport> };
+export type AnalysisReportView = { legacy: boolean; legacyNeedsReview: boolean; invalid: boolean; complete: boolean; summary: string; sections: ReportSectionView[]; script: string[]; scriptStatus: string; scriptOrganized: boolean; scriptFallbackNote: string | null; reviews: ScriptReviewView[]; changes: Array<{ sourceId: string; before: string; after: string; evidenceIds: string[]; basis?: string }>; evidence: ContentEvidence[]; content: ReturnType<typeof readContentAnalysis>; unified: ReturnType<typeof readUnifiedReport> };
 const legacyGroups: Record<UnifiedModuleKey, Array<[string, string]>> = {
   text_topic_structure_audience: [["hook", "开头"], ["hook_analysis", "开头设计"], ["structure", "结构"], ["audience", "目标人群"]],
   text_expression_value: [["language", "文案表达"], ["emotion_curve", "文案情绪"], ["viral_points", "内容价值"], ["conversion_design", "行动引导"]],
@@ -172,7 +173,7 @@ export function analysisReportView(schema: string, body: unknown): AnalysisRepor
     ? fallback === canonical?.segments.length ? "本次整理未完成，分析使用原始转写。" : `有 ${fallback} 段整理未完成，分析使用了这些段落的原始转写。`
     : null;
   const newSchema = ["analysis.v11", "analysis.v12"].includes(schema);
-  return { legacy: !unified, invalid: newSchema && !unified,
+  return { legacy: !unified, legacyNeedsReview: !unified && !newSchema && projectedAnalysisNeedsReview(schema, audit), invalid: newSchema && !unified,
     complete: newSchema && !unified ? false : unified ? unified.status === "complete" : audit?.acceptance_passed === true,
     summary: unified?.summary || texts(report.summary).join("\n"), sections, script, scriptStatus, scriptOrganized, scriptFallbackNote, reviews,
     changes: reviewed && !scriptOrganized ? reviewed.segments.filter(row => row.review_status === "accepted" && row.original_text !== row.text).map(row => ({ sourceId: row.source_segment_id, before: row.original_text, after: row.text, evidenceIds: row.evidence_ids,

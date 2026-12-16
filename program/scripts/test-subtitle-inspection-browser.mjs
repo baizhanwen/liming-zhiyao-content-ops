@@ -28,17 +28,12 @@ try {
     createRoot(document.getElementById("root")).render(<AnalysisDetail organizationId="org" projectId="project" videoId="clip" initialAnalysisId={query.get("analysisId") || undefined} />);
   `);
   await writeFile(path.join(fixture, "header.tsx"), "export function ModuleHeader() { return null; }");
-  await writeFile(path.join(fixture, "navigation.ts"), `
-    export function usePathname() { return location.pathname; }
-    export function useSearchParams() { return new URLSearchParams(location.search); }
-    export function navigateClientSide(url) { location.assign(url); }
-  `);
   server = await createServer({ root: fixture, configFile: false, plugins: [react(), {
     name: "isolated-detail-header",
     resolveId(id) { if (id === "./ModuleHeader") return path.join(fixture, "header.tsx"); },
   }], resolve: { alias: {
-    "next/navigation": path.join(fixture, "navigation.ts"),
-    "vinext/shims/navigation": path.join(fixture, "navigation.ts"),
+    "next/navigation": path.join(root, "tests/helpers/browser-navigation.mjs"),
+    "vinext/shims/navigation": path.join(root, "tests/helpers/browser-navigation.mjs"),
   } },
   server: { host: "127.0.0.1", port: 0, fs: { allow: [root] } } });
   await server.listen();

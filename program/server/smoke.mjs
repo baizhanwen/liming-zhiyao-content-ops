@@ -78,6 +78,9 @@ try {
   const setupCode = readFileSync(path.join(home, "setup-code.txt"), "utf8").trim();
   app = await launch();
   assert.equal((await fetch(app.origin + "/")).status, 200);
+  const privacy = await fetch(app.origin + "/privacy");
+  assert.equal(privacy.status, 200);
+  assert.match(await privacy.text(), /服务器存储/);
   const health = expect(await http("/api/health"), 200);
   assert.deepEqual(health, { status: "ok" });
   const summary = JSON.parse(readFileSync(path.join(home, "status", "summary.json"), "utf8"));

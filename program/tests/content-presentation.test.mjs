@@ -210,6 +210,16 @@ test("failed canonical candidates remain reviewable but cannot be copied as an a
   assert.doesNotMatch(exported, /## 完整口播稿/);
 });
 
+test("historical detail distinguishes partial, accepted and pre-audit reports", () => {
+  const audit = { status: "passed", acceptance_passed: true, completion_status: "complete" };
+  const view = (schema, value) => analysisReportView(schema, { analysis_meta: { quality_audit: value } });
+  assert.equal(view("analysis.v6", null).legacyNeedsReview, false);
+  assert.equal(view("analysis.v7", null).legacyNeedsReview, true);
+  assert.equal(view("analysis.v7", { ...audit, completion_status: "partial" }).legacyNeedsReview, true);
+  assert.equal(view("analysis.v7", audit).legacyNeedsReview, false);
+  assert.equal(view("analysis.v12", null).invalid, true);
+});
+
 test("historical structured CTA remains inside the expression module with its actual quote evidence", () => {
   const report = { summary: "历史报告保留", cta_analysis: { present: true, items: [{ cta_type: "关注引导", target_action: "关注账号", handoff_path: "主页", evidence_text: "点击主页关注我", start_ms: 1000 }], overall_assessment: "结尾动作明确" }, evidence: [{ source: "asr", text: "点击主页关注我", start_ms: 1000 }] };
   const view = analysisReportView("analysis.v9", report), section = view.sections.find(row => row.key === "text_expression_value");

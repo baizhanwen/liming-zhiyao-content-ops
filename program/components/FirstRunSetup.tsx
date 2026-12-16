@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import { StandalonePageHeading } from "./StandalonePageHeading";
+import { selfHosted } from "../lib/deployment-mode";
 
 type Status = { deliveryMode: boolean; setupRequired: boolean; setupCodeConfigured: boolean; setupCodeRequired: boolean };
 
@@ -28,23 +29,30 @@ export function FirstRunSetup() {
     event.preventDefault();
     setWorking(true); setError("");
     const form = new FormData(event.currentTarget);
-    const response = await fetch("/api/first-run", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        companyName: form.get("companyName"), administratorName: form.get("administratorName"), email: form.get("email"),
-        password: form.get("password"), confirmation: form.get("confirmation"), setupCode: form.get("setupCode"),
-      }),
-    });
-    if (!response.ok) { setError(await responseMessage(response)); setWorking(false); return; }
-    window.location.replace("/login?initialized=1");
+    try {
+      const response = await fetch("/api/first-run", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        signal: AbortSignal.timeout(30000),
+        body: JSON.stringify({
+          companyName: form.get("companyName"), administratorName: form.get("administratorName"), email: form.get("email"),
+          password: form.get("password"), confirmation: form.get("confirmation"), setupCode: form.get("setupCode"),
+        }),
+      });
+      if (!response.ok) { setError(await responseMessage(response)); return; }
+      window.location.replace("/login?initialized=1");
+    } catch {
+      setError("未能确认开通结果。请恢复网络后刷新页面，若已进入登录页，请用刚才设置的账号登录。");
+    } finally {
+      setWorking(false);
+    }
   }
 
   return <>
     <StandalonePageHeading title="建立首家公司与管理员" />
     <section className="login-card first-run-card">
-    <div className="login-brand"><span className="brand-mark">利</span><div><strong>利明智耀</strong><small>本地工作台首次设置</small></div></div>
-    <p className="section-kicker">仅限主机电脑 · 一次性操作</p>
+    <div className="login-brand"><span className="brand-mark">利</span><div><strong>利明智耀</strong><small>{selfHosted ? "服务器首次设置" : "本地工作台首次设置"}</small></div></div>
+    <p className="section-kicker">{selfHosted ? "仅限主机管理员 · 一次性操作" : "仅限主机电脑 · 一次性操作"}</p>
     <p>开通完成后入口将永久关闭。其他成员由管理员登录后在“成员与权限”中邀请。</p>
     {!status && !error ? <div className="management-state" role="status">正在检查安装状态…</div> : status && (!status.setupCodeRequired || status.setupCodeConfigured) ? <form className="stack-form" onSubmit={submit}>
       <label>公司名称<input name="companyName" required minLength={2} maxLength={80} /></label>

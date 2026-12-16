@@ -70,8 +70,9 @@ export function estimateUnifiedSourceTokens(durationSeconds: number) {
   return Math.max(1_200, Math.round(duration / 60 * canonicalBudgetAssumptions.charactersPerMinute + 600));
 }
 
-export function estimateCanonicalBatchCount(_durationSeconds: number) {
+export function estimateCanonicalBatchCount(durationSeconds: number) {
   // One full manuscript regardless of duration. Explicit counts cover historical jobs.
+  void durationSeconds;
   return 1;
 }
 

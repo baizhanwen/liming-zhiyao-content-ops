@@ -43,9 +43,9 @@ export function libraryContentMetadata(row: Record<string, unknown>) {
     const definition = dimensions.get(value.dimension_id), selected = strings(value.tags), evidence = strings(value.evidence_ids);
     if (!Array.isArray(value.tags) || selected.length !== value.tags.length || value.tags.some(tag => typeof tag !== "string" || tag !== tag.trim())
         || !Array.isArray(value.evidence_ids) || evidence.length !== value.evidence_ids.length || evidence.length > 24) continue;
-    const module = definition ? modules[definition.module] : null;
-    if (!definition || !selected.length || !evidence.length || !record(module) || module.status !== "completed") continue;
-    const validation = module.validation;
+    const moduleState = definition ? modules[definition.module] : null;
+    if (!definition || !selected.length || !evidence.length || !record(moduleState) || moduleState.status !== "completed") continue;
+    const validation = moduleState.validation;
     if ((definition.cardinality === "single" && selected.length !== 1)
         || (selected.includes(definition.none_tag_id || "") && selected.length !== 1)
         || (definition.primary_required && !selected.includes(String(value.primary_tag)))
@@ -65,9 +65,11 @@ export function libraryContentMetadata(row: Record<string, unknown>) {
 }
 
 export function serializeLibraryContent(row: Record<string, unknown>): Record<string, unknown> & ReturnType<typeof libraryContentMetadata> {
-  const { tags_json: _tags, content_classifications_json: _classes, content_taxonomy_version: _taxonomy, content_schema_version: _schema,
-    content_validation_passed: _valid, content_modules_json: _modules, content_duration_bucket: _duration,
-    content_report_job_status: _job, ...publicRow } = row;
+  const publicRow = { ...row };
+  for (const key of ["tags_json", "content_classifications_json", "content_taxonomy_version", "content_schema_version",
+    "content_validation_passed", "content_modules_json", "content_duration_bucket", "content_report_job_status"]) {
+    delete publicRow[key];
+  }
   return { ...publicRow, ...libraryContentMetadata(row) };
 }
 

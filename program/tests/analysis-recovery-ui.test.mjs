@@ -100,7 +100,9 @@ test("module recovery reports pending, acceptance and explicit rejection without
     const feedback = [], requests = [], notices = [];
     const retry = handler("components/AnalysisDetail.tsx", "retryModule", {
       detail: { job: { id: "saved-job" } }, canRetry: true, requestUrl: "selected-report", organizationId: "org", projectId: "project",
-      setModuleFeedback: value => feedback.push(value), setNotice: value => notices.push(value), setSnapshot() {}, runAction: async (_name, work) => { try { await work(); } catch {} },
+      setModuleFeedback: value => feedback.push(value), setNotice: value => notices.push(value), setSnapshot() {}, runAction: async (_name, work) => {
+        try { await work(); } catch (error) { assert.equal(ok, false); assert.match(error.message, /合成检查点冲突/); }
+      },
       readApiError: async response => (await response.json()).error.message,
       scopedFetch: async (url, init) => { requests.push({ url, body: JSON.parse(init.body) }); return ok ? Response.json({ job: { id: "saved-job" } }) : Response.json({ error: { message: "合成检查点冲突" } }, { status: 409 }); },
     });

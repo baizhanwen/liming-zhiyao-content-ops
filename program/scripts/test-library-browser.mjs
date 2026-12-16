@@ -14,15 +14,15 @@ await writeFile(path.join(fixtureRoot, "index.html"), '<html lang="zh-CN"><meta 
 await writeFile(path.join(fixtureRoot, "entry.tsx"), 'import React from "react";import {createRoot} from "react-dom/client";import {VideoLibraryWorkspace} from "../../../components/VideoLibraryWorkspace";import {AnalysisWorkspace} from "../../../components/AnalysisWorkspace";import {AnalysisDetail} from "../../../components/AnalysisDetail";import "../../../app/globals.css";createRoot(document.getElementById("root")!).render(new URLSearchParams(location.search).get("view")==="queue"?<AnalysisWorkspace/>:new URLSearchParams(location.search).get("view")==="detail"?<AnalysisDetail videoId="video" organizationId="org" projectId="project"/>:<VideoLibraryWorkspace mode="assets"/>);');
 await writeFile(path.join(fixtureRoot, "link.tsx"), 'import React from "react";export default function Link(props){return <a {...props}/>;}');
 const { chromium } = await import(pathToFileURL(process.env.LAN_TEST_PLAYWRIGHT_MODULE || path.join(root, ".local/ecommerce-browser/node_modules/playwright/index.mjs")).href);
-const server = await createServer({ configFile: false, root: fixtureRoot, plugins: [react()], resolve: { alias: { "next/link": path.join(fixtureRoot, "link.tsx") } }, server: { host: "127.0.0.1", port: 0, fs: { allow: [root] } } });
-let browser, releaseSave;
+const server = await createServer({ configFile: false, root: fixtureRoot, plugins: [react()], resolve: { alias: { "next/navigation": path.join(root, "tests/helpers/browser-navigation.mjs"), "vinext/shims/navigation": path.join(root, "tests/helpers/browser-navigation.mjs"), "next/link": path.join(fixtureRoot, "link.tsx") } }, server: { host: "127.0.0.1", port: 0, fs: { allow: [root] } } });
+let browser;
 const checks = [], requests = [], transferAttempts = [];
 const check = async (name, action) => { await action(); checks.push(name); console.log(`PASS ${name}`); };
 try {
   await server.listen();
-  browser = await chromium.launch({ headless: true, executablePath: "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" });
-  const page = await browser.newPage(); const errors = []; page.on("pageerror", error => errors.push(error.message));
-  let canManage = true, conflict = true, transfers = 0, partialReport = false, writableDetail = true, historicalCompleted = false;
+  browser = await chromium.launch({ headless: true, executablePath: process.env.LAN_TEST_BROWSER || "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" });
+  const page = await browser.newPage(); page.setDefaultTimeout(8000); const errors = []; page.on("pageerror", error => errors.push(error.message));
+  let canManage = true, transfers = 0, partialReport = false, writableDetail = true, historicalCompleted = false;
   let successfulTransfer = false, assetDownloads = 0, receivedMedia = null, exportManifest = null;
   let entry = { id: "entry", video_id: "video", category: "other", tags: ["existing"], notes: null, updated_at: "2026-10-12T01:00:00.000Z", title: "合成素材", platform: "douyin", source_type: "url", status: "ready", source_project_name: "合成项目", reference_count: 0 };
   await page.route("**/api/**", async route => {
@@ -37,12 +37,9 @@ try {
       const analysis=partialReport?{id:"report",schema_version:"analysis.v7",report:{analysis_meta:{quality_audit:{status:"degraded",acceptance_passed:false,completion_status:"partial",issues:["缺少视觉证据"]}}},confidence:null,created_at:"2024-01-01T00:00:00.000Z"}:null;
       body={video:{id:"video",source_type:"url",source_url:"https://example.invalid/fixture",media_url:null,title:"合成素材",status:partialReport?"ready":"pending",is_shared_reference:!writableDetail},job:partialReport?{id:"job",idempotency_key:"material-import:fixture",status:historicalCompleted?"completed":"partial",analysis_profile:"standard",progress:100,current_stage:"已迁入部分报告",error_code:"ANALYSIS_PARTIAL",error_message:"缺少视觉证据"}:null,transcript:null,analysis,analyses:analysis?[analysis]:[],metrics:[],assets:[],events:[],canWrite:writableDetail};
     }
-    else if (url.pathname === "/api/video-library" && method === "GET") body = { entries: [entry], canManage };
-    else if (url.pathname === "/api/video-library" && method === "PATCH") {
-      const input = route.request().postDataJSON(); requests.push(input);
-      if (conflict) { await new Promise(resolve => { releaseSave = resolve; }); status = 409; body = { error: { code: "LIBRARY_VERSION_CONFLICT", message: "其他成员已修改这条素材，本次未覆盖。请先复制当前标签，再刷新核对后保存。" } }; }
-      else { assert.equal(input.expectedUpdatedAt, entry.updated_at); entry = { ...entry, tags: input.tags, category: input.category, updated_at: "2026-10-12T01:00:00.002Z" }; body = { entry }; }
-    } else if (url.pathname === "/api/video-library/references" && method === "POST") { status = 404; body = { error: { code: "LIBRARY_ENTRY_NOT_FOUND", message: "所选素材已删除，本批未导入。请刷新后重新选择。" } }; }
+    else if (url.pathname === "/api/video-library" && method === "GET") {
+      body = { entries: [entry], canManage, canImportToProject: canManage, filterOptions: { tags: entry.tags, topicCategories: [], contentForms: [], durationBuckets: [] } };
+    } else if (url.pathname === "/api/video-library/references" && method === "POST") { requests.push(route.request().postDataJSON()); status = 404; body = { error: { code: "LIBRARY_ENTRY_NOT_FOUND", message: "所选素材已删除，本批未导入。请刷新后重新选择。" } }; }
     else if (url.pathname === "/api/video-library/transfer" && method === "GET") body = exportManifest;
     else if (url.pathname === "/api/video-library/entry/assets/asset") { assetDownloads += 1;await route.fulfill({status:200,body:Buffer.from([0,255,42]),contentType:"application/octet-stream"});return; }
     else if (url.pathname === "/api/video-library/transfer" && method === "POST") {
@@ -60,37 +57,44 @@ try {
     await route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
   });
   await page.goto(server.resolvedUrls.local[0]); await page.getByRole("heading", { name: "合成素材" }).waitFor();
-  await check("version-submission-and-controls-disabled-during-save", async () => {
-    await page.getByRole("textbox", { name: "素材标签" }).fill("保留的输入"); await page.getByRole("button", { name: "保存", exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('[aria-label="素材分类"]').disabled);
-    assert.equal(requests.length, 1); assert.equal(requests[0].expectedUpdatedAt, entry.updated_at);
-    assert.equal(await page.getByRole("textbox", { name: "素材标签" }).isDisabled(), true);
+  await check("library-filters-by-existing-tag-without-editing-metadata", async () => {
+    assert.equal(await page.getByRole("textbox", { name: "素材标签" }).count(), 0);
+    await page.locator(".library-filter-disclosure summary").click();
+    const filtered = page.waitForResponse(response => new URL(response.url()).searchParams.get("tag") === "existing");
+    await page.getByRole("combobox", { name: "标签", exact: true }).selectOption("existing");
+    const query = new URL((await filtered).url()).searchParams;
+    assert.equal(query.get("organizationId"), "org");
+    assert.equal(query.get("projectId"), "project");
+    await page.getByRole("button", { name: "刷新", exact: true }).waitFor();
   });
-  await check("conflict-keeps-input-and-requires-explicit-refresh", async () => {
-    releaseSave(); await page.getByRole("alert").filter({ hasText: "其他成员已修改" }).waitFor();
-    assert.equal(await page.getByRole("textbox", { name: "素材标签" }).inputValue(), "保留的输入"); assert.equal(requests.length, 1);
-    assert.equal(await page.getByRole("button", { name: "保存", exact: true }).isEnabled(), true);
-    await page.screenshot({ path: path.join(fixtureRoot, "conflict.png") });
-  });
-  await check("refresh-and-reapply-use-latest-version", async () => {
-    conflict = false; entry = { ...entry, tags: ["同事已保存"], updated_at: "2026-10-12T01:00:00.001Z" };
+  await check("refresh-clears-stale-selection-and-reflects-synced-state", async () => {
+    await page.getByRole("checkbox").check();
+    entry = { ...entry, imported_to_project: true };
     await page.getByRole("button", { name: "刷新", exact: true }).click();
-    await page.waitForFunction(() => document.querySelector('[aria-label="素材标签"]')?.value === "同事已保存");
-    await page.getByRole("textbox", { name: "素材标签" }).fill("核对后重新填写"); await page.getByRole("button", { name: "保存", exact: true }).click();
-    await page.getByRole("status").filter({ hasText: "素材分类与标签已保存" }).waitFor(); assert.equal(requests[1].expectedUpdatedAt, "2026-10-12T01:00:00.001Z");
+    const synced = page.getByRole("button", { name: "已同步到对标内容库" });
+    await synced.waitFor();
+    assert.equal(await synced.isDisabled(), true);
+    assert.equal(await page.getByRole("checkbox").count(), 0);
+    assert.equal(await page.locator(".library-import-button").isDisabled(), true);
+    entry = { ...entry, imported_to_project: false };
+    await page.getByRole("button", { name: "刷新", exact: true }).click();
   });
   await check("failed-import-retains-selection-and-no-success-notice", async () => {
-    await page.getByRole("checkbox").check(); await page.getByRole("button", { name: "导入项目（1）", exact: true }).click();
+    await page.getByRole("checkbox").check(); await page.getByRole("button", { name: "同步到对标内容库（1）", exact: true }).click();
     await page.getByRole("alert").filter({ hasText: "本批未导入" }).waitFor(); assert.equal(await page.getByRole("checkbox").isChecked(), true);
+    assert.deepEqual(requests, [{ organizationId: "org", projectId: "project", entryIds: ["entry"] }]);
     assert.equal(await page.getByRole("status").count(), 0);
   });
-  await check("read-only-library-hides-metadata-controls", async () => {
+  await check("read-only-library-hides-transfer-and-disables-sync", async () => {
     canManage = false; await page.getByRole("button", { name: "刷新", exact: true }).click();
-    await page.getByRole("textbox", { name: "素材标签" }).waitFor({ state: "hidden" }); assert.equal(requests.length, 2); assert.deepEqual(errors, []);
+    await page.getByText("当前角色不能向所选企业空间同步素材。", { exact: true }).waitFor();
+    assert.equal(await page.locator(".library-more-actions").count(), 0);
+    assert.equal(await page.getByRole("checkbox").isDisabled(), true);
+    assert.equal(requests.length, 1); assert.deepEqual(errors, []);
   });
   const importZip = zipSync({ "manifest.json": strToU8(JSON.stringify({ format: "liming-video-library-package", version: 1, entries: [{ assets: [] }, { assets: [] }] })) });
   await check("partial-material-import-displays-saved-count-and-no-automatic-retry", async () => {
-    canManage = true; await page.getByRole("button", { name: "刷新", exact: true }).click(); await page.getByRole("textbox", { name: "素材标签" }).waitFor();
+    canManage = true; await page.getByRole("button", { name: "刷新", exact: true }).click(); await page.locator(".library-more-actions summary").click();
     await page.locator('input[type="file"]').setInputFiles({ name: "synthetic-material.zip", mimeType: "application/zip", buffer: Buffer.from(importZip) });
     await page.getByRole("alert").filter({ hasText: "合成第二条保存失败" }).waitFor();
     await page.getByRole("status").filter({ hasText: "本次已导入 1 条" }).waitFor(); assert.equal(transfers, 1);
@@ -136,7 +140,7 @@ try {
   await check("material-without-report-shows-unanalysed-and-owned-source-link", async () => {
     entry={...entry,analysis_id:null,job_status:null,current_stage:null,source_project_id:"project"};
     await page.goto(server.resolvedUrls.local[0]); await page.locator(".library-cover em").filter({hasText:"尚未分析"}).waitFor();
-    const action=page.getByRole("link",{name:"进入来源空间分析",exact:true}); assert.match(await action.getAttribute("href"), /projectId=project$/); assert.doesNotMatch(await action.getAttribute("href"), /libraryEntryId/);
+    const action=page.getByRole("link",{name:"查看分析",exact:true}); assert.match(await action.getAttribute("href"), /projectId=project(&|$)/); assert.doesNotMatch(await action.getAttribute("href"), /libraryEntryId/);
   });
   await check("old-import-quality-failure-is-not-displayed-as-full-success", async () => {
     entry={...entry,analysis_id:"report",analysis_schema_version:"analysis.v7",analysis_quality_status:"degraded",analysis_acceptance_passed:0,analysis_completion_status:"partial",is_imported_job:1,job_status:"completed"};
@@ -150,17 +154,25 @@ try {
     partialReport=true;await page.goto(server.resolvedUrls.local[0]+"?view=queue");await page.getByRole("link",{name:"重新分析",exact:true}).waitFor();assert.equal(await page.getByRole("button",{name:"重试",exact:true}).count(),0);assert.equal(await page.locator(".analysis-row .status").innerText(),"报告部分完成");
   });
   await check("historical-completed-import-detail-still-shows-v7-partial-quality", async () => {
-    partialReport=true;historicalCompleted=true;await page.goto(server.resolvedUrls.local[0]+"?view=detail");await page.locator(".analysis-partial-banner").waitFor();assert.match(await page.locator(".media-review-panel .panel-heading .status").innerText(),/已迁入部分报告/);historicalCompleted=false;
+    partialReport=true;historicalCompleted=true;await page.goto(server.resolvedUrls.local[0]+"?view=detail");await page.getByRole("status").filter({hasText:"历史报告未完整通过质量检查"}).waitFor();
+    assert.equal(await page.locator(".report-status.partial").innerText(), "报告部分完成");
+    assert.equal(await page.locator(".report-status.complete").count(), 0); historicalCompleted=false;
   });
   await check("owned-unanalysed-detail-explains-explicit-quota-checked-analysis", async () => {
-    partialReport=false;await page.goto(server.resolvedUrls.local[0]+"?view=detail");await page.getByText("素材已保存，但尚无分析报告。",{exact:true}).waitFor();await page.getByRole("button",{name:"重新分析",exact:true}).waitFor();assert.match(await page.getByRole("status").innerText(),/新任务会核对分析额度/);
+    partialReport=false;await page.goto(server.resolvedUrls.local[0]+"?view=detail");await page.locator(".report-empty").waitFor();
+    assert.equal(await page.locator(".report-status").innerText(), "尚未分析");
+    assert.match(await page.locator(".report-empty").innerText(), /新任务会核对分析额度/);
+    await page.locator(".report-rerun summary").click();
+    await page.getByRole("button",{name:"创建新分析",exact:true}).waitFor();
   });
   await check("shared-unanalysed-detail-remains-read-only", async () => {
-    writableDetail=false;await page.reload();await page.getByText("当前是只读视图，请由来源空间成员核对并主动分析。",{exact:true}).waitFor();assert.equal(await page.getByRole("button",{name:"重新分析",exact:true}).count(),0);assert.deepEqual(errors,[]);
+    writableDetail=false;await page.reload();await page.locator(".report-empty").filter({hasText:"当前是只读视图"}).waitFor();
+    assert.equal(await page.locator(".report-rerun").count(), 0);
+    assert.equal(await page.getByRole("button",{name:"创建新分析",exact:true}).count(),0);assert.deepEqual(errors,[]);
   });
 } catch (error) { process.exitCode = 1; console.error(error.stack); }
 finally {
-  releaseSave?.(); if (browser) await browser.close(); await server.close();
-  await writeFile(path.join(fixtureRoot, "report.json"), JSON.stringify({ passed: !process.exitCode, checks, transferAttempts, submittedVersions: requests.map(r => r.expectedUpdatedAt), synthetic: true, boundary: "Actual Edge and component; intercepted APIs, no real database, accounts or model calls" }, null, 2));
+  if (browser) await browser.close(); await server.close();
+  await writeFile(path.join(fixtureRoot, "report.json"), JSON.stringify({ passed: !process.exitCode, checks, transferAttempts, syncRequests: requests, synthetic: true, boundary: "Actual Edge and component; intercepted APIs, no real database, accounts or model calls" }, null, 2));
   console.log(`Evidence: ${fixtureRoot}`);
 }
