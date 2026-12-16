@@ -2,6 +2,12 @@ name: Verify self-hosted Linux server
 
 on:
   workflow_dispatch:
+    inputs:
+      export_server:
+        description: "在 main 验收成功后保留服务器安装文件 7 天（仅代码，不部署）"
+        required: false
+        type: boolean
+        default: false
   pull_request:
     paths:
       - "program/**"
@@ -67,12 +73,27 @@ jobs:
           test -f "$LIMING_HOME/media/.store-id"
           test -f "$LIMING_STATUS_DIR/summary.json"
           test -f server/liming-ops.service
+          sh -n server/liming-ops.sh
+          grep -Fxq 'Environment=LIMING_OPS_TUNNEL_PORT=13100' server/liming-ops.service
+          test -z "$(find . -type f \( -name 'operators.sqlite*' -o -name 'totp.key' -o -name 'activate-*.txt' -o -name 'setup-code.txt' \) -print -quit)"
           test ! -f server/ops/local.mjs
-          PORT=13001 LIMING_OPS_PORT=13101 node server/ops/start.mjs &
+          PORT=13001 LIMING_OPS_PORT=13101 LIMING_OPS_TUNNEL_PORT=13100 node server/ops/start.mjs &
           ops_pid=$!
           trap 'kill "$ops_pid" "$pid" 2>/dev/null || true' EXIT
           curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:13101/ | grep -q '运维登录'
+          curl -fsS -H 'Host: 127.0.0.1:13100' http://127.0.0.1:13101/ | grep -q '开通并登录'
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:13101' -d '{}' http://127.0.0.1:13101/ops/status)" = 401
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:13101/api/videos)" = 404
           test -f server/liming-analyzer.service
           test -f services/analyzer/liming_analyzer/douyin_collector/node/capture-douyin.mjs
+      - name: Retain verified Linux code only on explicit request
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.export_server
+        uses: actions/upload-artifact@v7
+        with:
+          name: liming-linux-${{ github.sha }}
+          path: |
+            program/deliveries/liming-server-*.tar.gz
+            program/deliveries/liming-server-*.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

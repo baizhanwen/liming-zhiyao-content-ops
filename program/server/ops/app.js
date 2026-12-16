@@ -16,7 +16,7 @@ const services = { web: "客户工作台", database: "业务数据库", media: "
 const actions = { web: "重启工作台", analyzer: "重启分析服务", setup: "一键配置环境并启动", check: "重新检测",
   start: "启动分析服务", stop: "停止分析服务", environment: "查看本机环境", login: "登录后台", logout: "退出登录",
   grant: "授予控制权限", revoke: "撤销控制权限", disable: "停用账号", reset: "重置账号", activate: "激活账号",
-  invite: "签发激活码", pair: "绑定验证器", verify: "动态码校验", events: "查看事件", audit: "查看审计", view: "查看概览" };
+  invite: "签发开通凭证", pair: "领取绑定信息", verify: "动态码校验", events: "查看事件", audit: "查看审计", view: "查看概览" };
 const labels = { ok: "正常", unknown: "未知", warning: "需关注", offline: "未连接", error: "异常", accepted: "已受理",
   denied: "已拒绝", requested: "已请求", failed: "失败", ready: "已就绪", missing: "待安装", checking: "检测中" };
 function badge(state, log = false) {
@@ -49,12 +49,52 @@ function showForm(mode) {
     select("#qr").removeAttribute("src");
     text("secret", ""); text("pairName", "");
   }
-  text("title", login ? "运维登录" : mode === "pair" ? "激活运维账号" : "绑定验证器");
-  text("intro", login ? "请使用独立运维账号和验证器动态码登录。" : mode === "pair"
-    ? "激活码由主机签发，30 分钟内有效，仅可使用一次。" : "绑定完成后，每次登录都需要动态码。");
-  text("switch", login ? "首次使用或重置账号，前往激活" : "返回运维登录");
+  select("#manual").open = false;
+  showPassword(false);
+  text("title", login ? "运维登录" : "开通运维账号");
+  text("intro", login ? "首次开通请打开服务器签发的专属链接。" : mode === "pair"
+    ? "激活码在签发后 30 分钟内有效，仅可使用一次。" : "开通后默认只读。请在当前页面完成操作。");
+  text("switch", login ? "已有激活码，手动输入" : "返回运维登录");
   text("gateError", "");
 }
+function showPassword(visible) {
+  select("#newPassword").type = visible ? "text" : "password";
+  const title = visible ? "隐藏" : "显示";
+  text("reveal", title);
+  select("#reveal").setAttribute("aria-label", title + "密码");
+}
+select("#reveal").onclick = () => showPassword(select("#newPassword").type === "password");
+async function pair(code) {
+  const data = await api("pair", { ticket: code });
+  // An older development listener may still expect its original manual code.
+  ticket = data.proof || code;
+  showForm("activate");
+  select("#setupName").value = data.name;
+  select("#qr").src = data.qr;
+  text("secret", data.secret);
+  text("pairName", data.name);
+  if (data.expires) {
+    const end = new Date(data.expires).toLocaleTimeString("zh-CN", { hour12: false });
+    text("intro", (data.local ? "开发机" : "服务器") + " · 默认只读。请在 " + end + " 前完成，勿刷新页面。");
+  }
+  select("#newPassword").focus();
+}
+async function fromLink() {
+  if (!location.hash) return;
+  const code = /^#activate=([\w-]{43})$/.exec(location.hash)?.[1];
+  history.replaceState(null, "", "/");
+  if (token || select("#switch").disabled) return;
+  if (!code) { text("gateError", "开通链接不完整，请重新打开。"); return; }
+  showForm("login");
+  select("#login").hidden = select("#switch").hidden = select("#switch").disabled = true;
+  text("title", "正在检查开通链接");
+  text("intro", "正在连接运维服务，请稍候。");
+  try { await pair(code); }
+  catch (error) { showForm("login"); text("gateError", reason(error)); }
+  finally { select("#switch").hidden = select("#switch").disabled = false; }
+}
+window.addEventListener("hashchange", fromLink);
+void fromLink();
 function exit(message = "") {
   clearTimeout(expiry);
   token = ""; tab = "overview"; command = "";
@@ -76,21 +116,15 @@ select("#logout").onclick = async () => {
 for (const form of document.querySelectorAll("#gate form")) form.onsubmit = async event => {
   event.preventDefault();
   const values = Object.fromEntries(new FormData(form));
-  const button = form.querySelector("button");
+  const button = form.querySelector(".primary");
   button.disabled = select("#switch").disabled = true;
   text("gateError", "");
   try {
     if (form.id === "pair") {
-      const data = await api("pair", { ticket: values.ticket.trim() });
-      ticket = values.ticket.trim();
-      showForm("activate");
-      select("#setupName").value = data.name;
-      select("#qr").src = data.qr;
-      text("secret", data.secret);
-      text("pairName", data.name);
+      await pair(values.ticket.trim());
       return;
     }
-    if (form.id === "activate" && values.password !== values.confirm) throw new Error("两次输入的密码不同。");
+    showPassword(false);
     const result = await api(form.id, { name: values.name, password: values.password, ticket, otp: values.otp });
     token = result.token;
     expiry = setTimeout(() => exit("会话已到期，请重新登录。"), Math.max(0, result.expires - Date.now()));

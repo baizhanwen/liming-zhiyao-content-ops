@@ -20,6 +20,9 @@
 /deliveries/
 /cleanup-backups/
 **/delivery-credential.txt
+**/activate-*.txt
+**/setup-code.txt
+**/runtime.json
 **/cookies.txt
 **/douyin-cookies.txt
 

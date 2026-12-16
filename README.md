@@ -1,12 +1,22 @@
 # 利明智耀内容运营工作台
 
-阿里云 Linux 单机部署请看 [自管 SQLite 服务器部署与升级](program/docs/operations/linux-server.md)。Windows 开发入口沿用下方说明，两套环境的账号、数据库和配置相互独立。
+## 正式运行
+
+GitHub 保存代码并验证 Linux 版本。阿里云 Linux 服务器运行工作台、视频分析和独立运维后台，保存业务数据库、视频、运维账号与密钥。日常使用只需访问服务器，开发电脑可以关机。
+
+1. 从 GitHub 指定已验收的提交，按 [Linux 安装与升级手册](program/docs/operations/linux-server.md) 部署。测试与正式服务器各自保存数据目录。
+2. 服务器管理员按 [平台运维开通说明](program/docs/operations/platform-ops.md) 安装后台，在 SSH 终端获取一次性开通链接。后台只经受控隧道访问。
+3. 客户通过工作台域名登录，平台运维使用独立账号。账号库、密钥、开通链接和视频均不提交 GitHub。
+
+## Windows 开发与独立交付
+
+以下 Windows 版单独运行。正式服务器不依赖下面的启动脚本。
 
 [下载最新 Windows 完整版](https://github.com/baizhanwen/liming-zhiyao-content-ops/releases/latest)
 
 在 Release 的 Assets 中下载 `LimingZhiyao-Windows-Full.zip`。默认包含当前完整开发版功能和 4,176 条方法原子，无需激活码。首次打开时创建公司和管理员账号，之后用邮箱、密码登录；模型服务的 API Key 由使用者在设置中填写。
 
-## 安装与使用
+### Windows 安装与使用
 
 1. 完整解压 ZIP，打开其中的 `LimingZhiyao` 文件夹。
 2. 保持联网，双击 `setup-local.bat`；缺少 Node.js 时按提示自动安装。

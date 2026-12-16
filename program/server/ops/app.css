@@ -45,8 +45,15 @@ input[name="otp"]::placeholder{letter-spacing:normal}
 .error:empty,#result:empty,#alerts:empty{display:none}
 .error{border-radius:8px;color:var(--red);padding:10px 13px;background:var(--redbg);margin-top:12px}
 #message{margin:0 0 16px}
-.pairbox{display:flex;align-items:center;gap:12px;font-size:13px}
-.pairbox img{width:44%;height:auto}
+.pairbox{display:flex;align-items:center;gap:13px;font-size:13px}
+.pairbox>div{min-width:0;overflow-wrap:anywhere}
+.pairbox strong{font-size:16px}
+.pairbox p{margin:5px 0 9px}
+.pairbox img{width:46%;height:auto;image-rendering:pixelated;border:1px solid var(--line);border-radius:9px}
+.pairbox summary{cursor:pointer;color:var(--brand)}
+.new-password{position:relative;display:grid;gap:7px}
+#newPassword{padding-right:60px}
+#reveal{position:absolute;bottom:1px;right:2px;min-height:42px;padding:0 12px}
 code{display:block;overflow-wrap:anywhere;margin-top:8px;user-select:all}
 #console{padding-block:34px 64px}
 .heading,.row{justify-content:space-between}

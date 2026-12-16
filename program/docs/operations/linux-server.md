@@ -2,6 +2,21 @@
 
 服务器版面向一台 Linux 主机、一个 Node.js 24 Web 进程和同机持久云盘上的 SQLite。团队成员用浏览器访问。Windows 的 `start-local.bat`、`start-lan.bat` 仍使用各自的本地开发环境。
 
+## 从 GitHub 取得已验收的版本
+
+GitHub 保存源码、版本和验收流程。合并代码不会自动切换服务器。运维账号在相应服务器上独立开通，测试和生产用不同的账号库和密钥。
+
+1. 在 GitHub 的 Actions 中打开 `Verify self-hosted Linux server`，从 `main` 手动运行，勾选保留服务器安装文件。只有手动勾选并通过测试才上传代码包和校验文件，保留 7 天。普通验证不上传。公开仓库的安装文件应按公开代码处理。
+2. 核对运行记录中的完整提交号。可在服务器的空收件目录中按下方命令获取相应的构建产物。服务器上的 GitHub CLI 只需对源仓库和 Actions 有读取权限。将 `RUN_ID`、`COMMIT_SHA` 分别替换成这次成功运行的编号和完整提交号。
+3. 核对校验值后，首次部署直接从第 2 节开始，已有部署跳到第 6 节。先在测试机验收，再用相同的版本和校验值升级正式机。只部署代码，保留各自已有的数据目录。
+
+```sh
+gh run download RUN_ID --repo baizhanwen/liming-zhiyao-content-ops --name liming-linux-COMMIT_SHA
+sha256sum -c liming-server-*.sha256
+```
+
+上传白名单仅包含 `liming-server-*.tar.gz` 与对应的 `.sha256` 文件。不要给此工作流配置服务器 SSH 私钥、运维密码或动态码。没有可用产物时，也可以从相同提交按第 1 节构建。
+
 ## 本次开放范围
 
 - 支持首次开通、密码登录、项目与成员权限、选题、写稿、审核、发布记录和方法库。服务端直接通过 `node:sqlite` 读写本机数据库，兼容原业务层的预编译语句和事务接口。正式进程无需 Cloudflare 账号、D1、Wrangler 或 R2。
@@ -38,6 +53,7 @@ npm run server:pack
 | `/var/lib/liming/runtime.json` | 模型配置加密密钥、服务令牌和首次开通码摘要。单独保护，丢失时无法用新密钥替代 |
 | `/var/lib/liming/setup-code.txt` | 仅首次开通使用的随机码，开通后可移出服务器 |
 | `/var/lib/liming/process-lock.sqlite` | 单实例锁。进程退出时系统释放锁，保留文件是正常现象 |
+| `/var/lib/liming-ops/` | 运维服务独立的账号库、验证器加密密钥、事件和审计，属于 `liming-ops` 用户，升级时保留 |
 
 使用普通服务账号 `liming`。让它拥有数据目录，目录权限 `0700`，私密文件权限 `0600`。请确认挂载的持久云盘可用。数据目录应放在代码、Git 仓库和可公开访问的目录之外，每一个测试或正式实例单独指定绝对路径 `LIMING_HOME`。运行中的数据库放在本机文件系统上。
 
@@ -109,7 +125,7 @@ sudo systemctl status liming-analyzer --no-pager
 
 ## 5. 独立运维服务
 
-按[平台运维操作手册](platform-ops.md)建立独立的 Linux 服务账号和运维身份，启用 `server/liming-ops.service`。运维端口默认监听 `127.0.0.1:3100`，只经本机或 SSH 隧道访问。客户域名及公网安全组均不开放此端口。升级已有版本时，更新 `liming.service`，使工作台向 `/run/liming-status` 发布私有汇总。运维账号、公司账号、客户首次开通码分别管理。
+按[平台运维操作手册](platform-ops.md)的「服务器安装」步骤启用 `liming-ops.service` 并安装 `/usr/local/sbin/liming-ops`。首次执行手册中的 SSH 开通命令，打开一次性链接即可完成开通。服务器后台监听 `127.0.0.1:3100`，浏览器通过 SSH 隧道使用 `127.0.0.1:13100`。客户域名及公网安全组均不开放运维端口。已有版本升级时同步更新服务模板和命令入口，保留服务器上的运维数据目录。
 
 ## 6. 验收、升级与回退
 

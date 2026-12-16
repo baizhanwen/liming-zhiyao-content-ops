@@ -15,6 +15,11 @@ const derive = (password, salt) => promisify(scrypt)(password, salt, 32,
   { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 });
 const minutes = count => count * 60000;
 
+export function browserOrigin(port) {
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("运维端口必须在 1024 到 65535 之间。");
+  return "http://127.0.0.1:" + port;
+}
+
 export class OpsError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
@@ -111,8 +116,17 @@ export function openAccounts(home, clock = Date.now) {
   // Provisioning and granting control are exposed only to the installation owner via CLI.
   function manage(action, name) {
     if (action === "list") return db.prepare("SELECT name, enabled, control FROM operators ORDER BY name").all();
+    const first = action === "open";
+    if (first) name = "liming.ops";
     if (!username.test(name || "") || name === "all") throw new Error("账号须以小写英文字母开头，使用 3 至 32 位小写字母、数字、点、下划线或短横线，并避开保留名 all。");
     return transaction(db, () => {
+      // A host-only shortcut for a new installation. Even a disabled operator
+      // closes it. Do not replace an existing invitation for another person.
+      if (first) {
+        if (query("SELECT 1 FROM operators LIMIT 1") ||
+            query("SELECT 1 FROM enrollment WHERE name<>? AND expires>? LIMIT 1", name, clock())) return null;
+        action = "invite";
+      }
       const exists = query("SELECT enabled FROM operators WHERE name=?", name);
       if (action === "invite" || action === "reset") {
         if (action === "invite" && exists) throw new Error("账号已存在。");
@@ -181,10 +195,15 @@ export function openAccounts(home, clock = Date.now) {
       const { password, otp, ticket } = input;
       const name = typeof input.name === "string" ? input.name.trim().toLowerCase() : "";
       const activating = action === "activate" || action === "pair";
+      // Exchange the invitation exactly once for a short-lived, in-page proof.
+      // Its separate namespace prevents a proof from being used to fetch the QR again.
+      const enrollmentKey = activating && typeof ticket === "string" && /^[\w-]{43}$/.test(ticket)
+        ? (action === "pair" ? "" : "paired:") + digest(ticket) : null;
       const row = activating
-        ? typeof ticket === "string" && ticket.length === 43 && query("SELECT * FROM enrollment WHERE ticket=? AND expires>?", digest(ticket), clock())
+        ? enrollmentKey && query("SELECT * FROM enrollment WHERE ticket=? AND expires>?", enrollmentKey, clock())
         : username.test(name) && query("SELECT * FROM operators WHERE name=? AND enabled=1", name);
-      if (activating && !row) fail("–", "pair", new OpsError(400, "激活码无效或已过期，请联系服务器管理员。"));
+      const expired = () => new OpsError(400, "开通凭证已使用、已过期或无效，请让服务器管理员重新签发。");
+      if (activating && !row) fail("–", action, expired());
       guard(row?.name || "–", 6);
       if (action === "pair") {
         const secret = base32(unseal(row));
@@ -192,8 +211,15 @@ export function openAccounts(home, clock = Date.now) {
         const qr = qrCode(0, "M");
         qr.addData(uri);
         qr.make();
-        audit(row.name, "pair");
-        return { name: row.name, secret, qr: qr.createDataURL(5, 20) };
+        const proof = unique();
+        const image = qr.createDataURL(5, 20);
+        transaction(db, () => {
+          if (!run("UPDATE enrollment SET ticket=? WHERE ticket=? AND expires>?", "paired:" + digest(proof), enrollmentKey, clock()).changes) {
+            throw expired();
+          }
+          audit(row.name, "pair");
+        });
+        return { name: row.name, secret, qr: image, proof, expires: row.expires };
       }
       if (typeof password !== "string" || password.trim().length < 12 || password.length > 128) {
         if (activating) throw new OpsError(400, "密码应为 12 至 128 位。");
@@ -205,7 +231,7 @@ export function openAccounts(home, clock = Date.now) {
         const step = codeStep(unseal(row), otp, -1, clock());
         if (step == null) fail(row.name, "activate", invalid());
         transaction(db, () => {
-          if (!run("DELETE FROM enrollment WHERE ticket=? AND expires>?", digest(ticket), clock()).changes) throw invalid();
+          if (!run("DELETE FROM enrollment WHERE ticket=? AND expires>?", enrollmentKey, clock()).changes) throw expired();
           run("INSERT OR REPLACE INTO operators(name, salt, verifier, secret, last_step) VALUES(?,?,?,?,?)",
             row.name, salt, verifier, row.secret, step);
           audit(row.name, "activate");

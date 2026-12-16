@@ -1,8 +1,8 @@
 # 利明智耀 AI 内容运营协作平台
 
-服务器版使用 Node.js 24 和自管 SQLite。[Linux 部署、首次开通与升级步骤](docs/operations/linux-server.md)说明了独立数据目录与发布包用法。`npm run build` 构建服务器版，原 Worker 的单独验收脚本请先执行 `npm run build:worker`。`npm run test:lan` 会自动构建 Worker。
+正式版以 GitHub 已验收提交和 Linux 服务器为准。服务器使用 Node.js 24 和自管 SQLite，账号与视频保存在持久盘。参阅 [Linux 部署与升级](docs/operations/linux-server.md) 和 [服务器运维开通与登录](docs/operations/platform-ops.md)。`npm run build` 构建服务器版，原 Worker 的单独验收脚本请先执行 `npm run build:worker`。`npm run test:lan` 会自动构建 Worker。
 
-日常使用请双击外层文件夹中的 `start-local.bat`（本机启动）、`start-lan.bat`（局域网启动）或 `stop-local.bat`（关闭）。程序、配置、数据和文档统一放在 `program` 文件夹；下文的项目根目录和命令执行位置均指此文件夹。首次安装入口为 `program/setup-local.bat`。移动或备份整套程序时，请保留外层三个入口与 `program` 的相对位置。
+Windows 开发与独立交付使用外层文件夹中的 `start-local.bat`（本机启动）、`start-lan.bat`（局域网启动）或 `stop-local.bat`（关闭）。下文开发命令在 `program` 文件夹执行。首次安装入口为 `program/setup-local.bat`。移动开发副本时，请保留外层入口与 `program` 的相对位置。正式运维无需使用这些文件。
 
 面向新媒体服务公司和企业内容团队的运营工作台。平台将客户知识、账号与对标分析、选题、内容生产、审核、发布和复盘连接成可追溯闭环。
 

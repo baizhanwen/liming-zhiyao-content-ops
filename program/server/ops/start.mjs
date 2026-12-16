@@ -4,7 +4,7 @@ import { readFileSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify, parseArgs } from "node:util";
-import { openAccounts, operationsHome, OpsError } from "./auth.mjs";
+import { browserOrigin, openAccounts, operationsHome, OpsError } from "./auth.mjs";
 import { createMonitor, readSummary } from "./monitor.mjs";
 
 const assets = new Map([
@@ -38,11 +38,16 @@ async function restart(unit) {
 }
 
 export async function startOperations({
-  home, port = 3100, webPort = 3000, statusDir, local = false, allowRestart = false, restartService = restart,
+  home, port = 3100, webPort = 3000, tunnelPort, statusDir, local = false, allowRestart = false, restartService = restart,
 }) {
   if (![port, webPort].every(p => Number.isInteger(p) && (p === 0 || (p >= 1024 && p <= 65535))) ||
       (port && port === webPort)) throw new Error("Choose a distinct operations port between 1024 and 65535.");
   if (!local && !path.isAbsolute(statusDir || "")) throw new Error("Set LIMING_STATUS_DIR to the status handoff directory.");
+  const origins = new Set();
+  if (tunnelPort !== undefined) {
+    if (local || tunnelPort === webPort) throw new Error("Use a dedicated browser port for the server SSH tunnel.");
+    origins.add(browserOrigin(tunnelPort));
+  }
   const dev = local ? await import("./local.mjs") : null;
   if (dev && port && dev.webPort() === port) throw new Error("Choose a different local operations port.");
   const accounts = openAccounts(home);
@@ -53,9 +58,9 @@ export async function startOperations({
     const body = await input(req);
     if (["pair", "activate", "login"].includes(route)) {
       const auth = await accounts.authenticate(route, body);
-      if (route === "activate") {
-        const user = accounts.session(auth.token);
-        const file = path.join(home, "activate-" + user.name + ".txt");
+      if (route === "pair") {
+        auth.local = local;
+        const file = path.join(home, "activate-" + auth.name + ".txt");
         try { if (readFileSync(file, "utf8").trim() === body.ticket) unlinkSync(file); }
         catch { /* The host may have issued the token directly in its terminal. */ }
       }
@@ -118,7 +123,8 @@ export async function startOperations({
       res.end(JSON.stringify(value));
     };
     try {
-      if (req.headers.host !== origin.slice(7) || (req.headers.origin && req.headers.origin !== origin)
+      const requestOrigin = "http://" + req.headers.host;
+      if (!origins.has(requestOrigin) || (req.headers.origin && req.headers.origin !== requestOrigin)
           || req.headers.forwarded || req.headers["x-forwarded-for"] || req.headers["x-forwarded-host"]) {
         throw new OpsError(403, "仅允许通过本机运维端口访问。");
       }
@@ -130,7 +136,7 @@ export async function startOperations({
         return;
       }
       if (req.method !== "POST" || !/^\/ops\/[a-z]+$/.test(req.url)) throw new OpsError(404, "接口不存在。");
-      if (req.headers.origin !== origin) throw new OpsError(403, "请从运维后台发起请求。");
+      if (req.headers.origin !== requestOrigin) throw new OpsError(403, "请从运维后台发起请求。");
       json(200, await api(req, req.url.slice(5)));
     } catch (error) {
       if (error instanceof OpsError) json(error.status, { error: error.message });
@@ -142,7 +148,8 @@ export async function startOperations({
     await new Promise((resolve, reject) => {
       server.once("error", reject);
       server.listen(port, "127.0.0.1", () => {
-        origin = "http://127.0.0.1:" + server.address().port;
+        origin = browserOrigin(server.address().port);
+        origins.add(origin);
         resolve();
       });
     });
@@ -170,6 +177,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     const local = !!values.local;
     const ops = await startOperations({
       home: operationsHome(local), local, port: Number(process.env.LIMING_OPS_PORT || 3100),
+      tunnelPort: !local && process.env.LIMING_OPS_TUNNEL_PORT ? Number(process.env.LIMING_OPS_TUNNEL_PORT) : undefined,
       webPort: Number(process.env.PORT || 3000), statusDir: process.env.LIMING_STATUS_DIR,
       allowRestart: !local && process.platform === "linux" && process.env.LIMING_OPS_RESTART === "1",
     });

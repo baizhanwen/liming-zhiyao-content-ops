@@ -13,6 +13,7 @@ WorkingDirectory=/opt/liming/current
 Environment=LIMING_OPS_HOME=/var/lib/liming-ops
 Environment=LIMING_STATUS_DIR=/run/liming-status
 Environment=LIMING_OPS_PORT=3100
+Environment=LIMING_OPS_TUNNEL_PORT=13100
 Environment=PORT=3000
 Environment=NODE_ENV=production
 ExecStart=/usr/bin/node server/ops/start.mjs

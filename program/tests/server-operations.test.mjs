@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { request } from "node:http";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { openAccounts, totp } from "../server/ops/auth.mjs";
+import { browserOrigin, openAccounts, totp } from "../server/ops/auth.mjs";
 import { startOperations } from "../server/ops/start.mjs";
 import { projectStatus } from "../server/ops/monitor.mjs";
 
@@ -35,9 +38,113 @@ async function activate(f, name) {
   assert.match(pair.qr, /^data:image\/gif;base64,/);
   const secret = decode(pair.secret);
   const otp = totp(secret, f.step());
-  const { token } = await f.accounts.authenticate("activate", { ticket, otp, password, control: true });
+  const { token } = await f.accounts.authenticate("activate", { ticket: pair.proof, otp, password, control: true });
   return { ticket, token, otp, secret };
 }
+
+test("only a fresh server can issue the first operator link and one browser can redeem it", async t => {
+  const f = fixture(t);
+  const { accounts } = f;
+  const old = accounts.manage("open");
+  const ticket = accounts.manage("open");
+  assert.notEqual(ticket, old);
+  await assert.rejects(accounts.authenticate("pair", { ticket: old }), { status: 400 });
+  const pair = await accounts.authenticate("pair", { ticket });
+  assert.equal(pair.name, "liming.ops");
+  assert.notEqual(ticket, pair.proof);
+  const otp = totp(decode(pair.secret), f.step());
+  await assert.rejects(accounts.authenticate("pair", { ticket }), { status: 400 });
+  await assert.rejects(accounts.authenticate("pair", { ticket: pair.proof }), { status: 400 });
+  await assert.rejects(accounts.authenticate("activate", { ticket, password, otp }), { status: 400 });
+  await assert.rejects(accounts.authenticate("activate", { ticket: pair.proof, password: "short", otp }), { status: 400 });
+  const { token } = await accounts.authenticate("activate", { ticket: pair.proof, password, otp, control: true, name: "another" });
+  await assert.rejects(accounts.authenticate("activate", { ticket: pair.proof, password, otp }), { status: 400 });
+  assert.equal(accounts.manage("open"), null);
+  assert.equal(accounts.session(token).control, false);
+  const restarted = openAccounts(f.home, () => f.step() * 30000);
+  try {
+    assert.equal(restarted.manage("open"), null);
+    assert.equal(restarted.session(token).name, "liming.ops");
+    assert.throws(() => restarted.manage("invite", "liming.ops"));
+    restarted.manage("disable", "liming.ops");
+    assert.equal(restarted.manage("open"), null);
+  } finally { restarted.close(); }
+  const history = JSON.stringify(accounts.history());
+  for (const value of [ticket, old, pair.secret, pair.proof, token, password]) assert.ok(!history.includes(value));
+});
+
+test("reissue and expiration invalidate unfinished pairings without replacing a colleague's invitation", async t => {
+  const f = fixture(t);
+  const { accounts } = f;
+  const invite = accounts.manage("invite", "colleague");
+  assert.equal(accounts.manage("open"), null);
+  const first = await accounts.authenticate("pair", { ticket: invite });
+  const another = accounts.manage("invite", "colleague");
+  await assert.rejects(accounts.authenticate("activate", { ticket: first.proof, password, otp: totp(decode(first.secret), f.step()) }), { status: 400 });
+  f.advance(29 * 60000);
+  const pair = await accounts.authenticate("pair", { ticket: another });
+  f.advance(60_000);
+  await assert.rejects(accounts.authenticate("activate", { ticket: pair.proof, password, otp: totp(decode(pair.secret), f.step()) }), { status: 400 });
+  assert.deepEqual(accounts.manage("list"), []);
+});
+
+test("SSH forwarding accepts only paired loopback origins and cannot issue an invitation", async t => {
+  const f = fixture(t);
+  const config = { home: f.home, statusDir: f.home, port: 0, webPort: 3000 };
+  const tunnel = browserOrigin(13100);
+  for (const port of [0, 22, 65536, "13100/path", NaN]) assert.throws(() => browserOrigin(port));
+  await assert.rejects(startOperations({ ...config, tunnelPort: 3000 }));
+  await assert.rejects(startOperations({ ...config, local: true, tunnelPort: 13100 }));
+  const ops = await startOperations({ ...config, tunnelPort: 13100 });
+  f.cleanup.push(() => ops.stop());
+  function viaTunnel(route, data, origin = tunnel, host = tunnel, extra = {}) {
+    return new Promise((resolve, reject) => {
+      const req = request(ops.origin + "/ops/" + route, {
+        method: "POST", headers: { host: new URL(host).host, origin, "content-type": "application/json", ...extra },
+      }, res => {
+        let body = "";
+        res.on("data", part => { body += part; });
+        res.on("end", () => resolve({ status: res.statusCode, json: JSON.parse(body) }));
+      });
+      req.once("error", reject);
+      req.end(JSON.stringify(data));
+    });
+  }
+  for (const route of ["open", "invite", "reset", "grant"]) assert.equal((await viaTunnel(route, {})).status, 401);
+  const ticket = f.accounts.manage("open");
+  const file = path.join(f.home, "activate-liming.ops.txt");
+  writeFileSync(file, ticket + "\n");
+  assert.equal((await viaTunnel("pair", { ticket }, ops.origin)).status, 403);
+  assert.equal((await viaTunnel("pair", { ticket }, tunnel, ops.origin)).status, 403);
+  const fake = "http://example.org:13100";
+  assert.equal((await viaTunnel("pair", { ticket }, fake, fake)).status, 403);
+  assert.equal((await viaTunnel("pair", { ticket }, tunnel, tunnel, { "x-forwarded-host": "example.org" })).status, 403);
+  const response = await viaTunnel("pair", { ticket });
+  assert.equal(response.status, 200);
+  assert.equal(response.json.local, false);
+  assert.equal(existsSync(file), false);
+  const { proof, secret } = response.json;
+  const otp = totp(decode(secret), Math.floor(Date.now() / 30000));
+  const login = await viaTunnel("activate", { ticket: proof, password, otp });
+  assert.equal(login.status, 200);
+  const auth = { authorization: "Bearer " + login.json.token };
+  assert.equal((await viaTunnel("status", {}, tunnel, tunnel, auth)).json.user.control, false);
+  assert.equal((await viaTunnel("invite", {}, tunnel, tunnel, auth)).status, 404);
+  assert.equal((await viaTunnel("pair", { ticket })).status, 400);
+});
+
+test("server enrollment cannot be redirected into CI logs or issued by a noninteractive link command", t => {
+  const f = fixture(t);
+  const cli = fileURLToPath(new URL("../server/ops/account.mjs", import.meta.url));
+  for (const args of [["open"], ["--link", "invite", "another"], ["--link", "--file", "open"], ["invite", "another"]]) {
+    const result = spawnSync(process.execPath, [cli, ...args], { windowsHide: true, encoding: "utf8",
+      env: { ...process.env, GITHUB_ACTIONS: args.length === 2 ? "true" : "", LIMING_OPS_HOME: f.home, LIMING_HOME: "" } });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /私有交互终端/);
+  }
+  assert.deepEqual(f.accounts.history(), []);
+});
 
 test("TOTP matches RFC 6238, enrollment is host-issued, single use and time limited", async t => {
   assert.equal(totp(Buffer.from("12345678901234567890"), 1), "287082");

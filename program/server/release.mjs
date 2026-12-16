@@ -21,7 +21,7 @@ export const runtimeFiles = [
   "resources/delivery/recover-startup-work.sql", "resources/authorized/dbskill/atoms.jsonl",
   "server/start.mjs", "server/manage.mjs", "server/installation.mjs",
   "server/migrations.mjs", "server/release.mjs", "server/sqlite.mjs", "server/media.mjs",
-  "server/liming-ops.service", "public/favicon.svg",
+  "server/liming-ops.service", "server/liming-ops.sh", "public/favicon.svg",
   ...["start.mjs", "account.mjs", "auth.mjs", "summary.mjs", "monitor.mjs", "index.html", "app.css", "app.js"]
     .map(name => "server/ops/" + name),
   "server/analyzer.py", "server/liming-analyzer.service", "server/liming.service",
