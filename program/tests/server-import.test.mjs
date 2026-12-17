@@ -122,18 +122,26 @@ test("offline v3 import preserves report history, credentials, media, calls and 
   } finally { sqlite.close(); }
 
   if (existsSync(manifestPath)) {
-    const app = await startServer({ home: target, port: 0, statusDir: path.join(base, "status") });
-    try {
-      const login = await fetch(app.origin + "/api/auth/session", { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email, password }) });
-      assert.equal(login.status, 200);
-      const url = app.origin + "/api/videos/video/media?organizationId=company&projectId=project";
-      assert.equal((await fetch(url)).status, 401);
-      const playback = await fetch(url, { headers: { cookie: login.headers.get("set-cookie").split(";")[0], range: "bytes=0-6" } });
-      assert.equal(playback.status, 206);
-      assert.equal(await playback.text(), "fixture");
-      console.log("PASS migrated login, protected playback and range request");
-    } finally { await app.stop(); }
+    // Reuse the production bundle and its cached route modules across restarts.
+    let cookie;
+    for (let run = 1; run <= 3; run++) {
+      const app = await startServer({ home: target, port: 0, statusDir: path.join(base, "status") });
+      try {
+        const url = app.origin + "/api/videos/video/media?organizationId=company&projectId=project";
+        const previous = cookie;
+        const login = await fetch(app.origin + "/api/auth/session", { method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email, password }) });
+        assert.equal(login.status, 200, "login on start " + run);
+        cookie = login.headers.get("set-cookie").split(";")[0];
+        assert.equal((await fetch(app.origin + "/api/health")).status, 200, "health on start " + run);
+        assert.equal((await fetch(url)).status, 401);
+        if (previous) assert.equal((await fetch(url, { headers: { cookie: previous } })).status, 401);
+        const playback = await fetch(url, { headers: { cookie, range: "bytes=0-6" } });
+        assert.equal(playback.status, 206);
+        assert.equal(await playback.text(), "fixture");
+      } finally { await app.stop(); }
+    }
+    console.log("PASS migrated login, protected playback and range request across three starts");
   }
 });
 

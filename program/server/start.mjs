@@ -11,17 +11,23 @@ import { openUploads } from "./uploads.mjs";
 import { watchCapacity } from "./analysis-capacity.mjs";
 import { collectSummary, publishSummary } from "./ops/summary.mjs";
 
+const key = Symbol.for("liming.server.runtime");
+
 export async function startServer({ home, port, statusDir = process.env.LIMING_STATUS_DIR }) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid server port");
+  // All routes in this process share one set of bindings, even across homes.
+  if (globalThis[key]) throw new Error("A server is already running in this process. Await stop() before restarting.");
   process.umask(0o077);
   process.env.NODE_ENV = "production";
   const { buildId, migrations } = readRelease();
   const paths = pathsFor(home);
   const unlock = acquireLock(paths);
   const pending = new Set();
-  const key = Symbol.for("liming.server.runtime");
-  let sqlite, server, stopPublishing, capacity;
-  function release() {
+  let sqlite, server, stopPublishing, capacity, stopping;
+  async function close() {
+    if (server) await new Promise(resolve => server.close(resolve));
+    // A background task can enqueue additional work before it settles.
+    while (pending.size) await Promise.allSettled([...pending]);
     stopPublishing?.();
     capacity?.stop();
     delete globalThis[key];
@@ -65,17 +71,9 @@ export async function startServer({ home, port, statusDir = process.env.LIMING_S
       capacity: capacity.report(),
     }));
     console.log("Liming server ready", origin, buildId, "SQLite", installation.status.version);
-    return {
-      origin,
-      async stop() {
-        await new Promise(resolve => server.close(resolve));
-        await Promise.allSettled([...pending]);
-        release();
-      },
-    };
+    return { origin, stop: () => stopping ??= close() };
   } catch (error) {
-    server?.close();
-    release();
+    await close();
     throw error;
   }
 }
