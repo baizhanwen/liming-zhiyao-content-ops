@@ -11,6 +11,7 @@
     "build:worker": "vinext build",
     "start": "node server/start.mjs",
     "server:init": "node server/manage.mjs init",
+    "server:import-worker": "node server/import-worker.mjs",
     "server:pack": "node server/pack.mjs",
     "ops:start": "node server/ops/start.mjs",
     "ops:local": "node server/ops/start.mjs --local",

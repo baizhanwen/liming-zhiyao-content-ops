@@ -92,3 +92,43 @@ test("a missing mount, foreign marker or unpaired database cannot create a secon
   f.db.exec("DELETE FROM installation_settings");
   assert.throws(f.open, /unrelated media directory/);
 });
+
+test("failed marker finalization resumes only with the original pending identity", t => {
+  const f = fixture(t);
+  f.db.exec(`CREATE TRIGGER fault BEFORE UPDATE OF key ON installation_settings
+    BEGIN SELECT RAISE(ABORT,'synthetic interruption'); END;`);
+  assert.throws(f.open, /synthetic interruption/);
+  const id = f.db.prepare("SELECT value FROM installation_settings WHERE key='server_media_binding_pending'").get().value;
+  f.db.exec("DROP TRIGGER fault");
+  writeFileSync(path.join(f.root, ".store-id"), "x".repeat(36));
+  assert.throws(f.open, /identity mismatch/);
+  writeFileSync(path.join(f.root, ".store-id"), id);
+  assert.equal(f.open().status(), "filesystem");
+  assert.equal(f.db.prepare("SELECT count(*) n FROM installation_settings").get().n, 1);
+});
+
+test("interrupted writes recover on both sides of publication without deleting unrelated files", async t => {
+  const f = fixture(t);
+  const store = f.open();
+  await store.put(key, "first", options);
+  const hash = createHash("sha256").update(key).digest("hex");
+  const dir = path.join(f.root, hash.slice(0, 2));
+  const previous = readdirSync(dir).find(name => name.endsWith(".mp4"));
+  const next = hash + "-" + crypto.randomUUID() + ".mp4";
+  const unrelated = hash + "-" + crypto.randomUUID() + ".mp4";
+  writeFileSync(path.join(dir, unrelated), "not in journal");
+  writeFileSync(path.join(dir, next), "next");
+  writeFileSync(path.join(dir, next + ".part"), "unfinished");
+  const mark = () => f.db.prepare("INSERT INTO installation_settings VALUES(?,?,?)")
+    .run("server_media_write:" + next, previous, new Date().toISOString());
+  mark();
+  assert.equal(await result(await f.open().get(key)), "first");
+  assert.deepEqual(readdirSync(dir).sort(), [hash + ".json", previous, unrelated].sort());
+  mark();
+  writeFileSync(path.join(dir, next), "next");
+  writeFileSync(path.join(dir, hash + ".json"), JSON.stringify({ file: next, size: 4,
+    contentType: "video/mp4", etag: createHash("sha256").update("next").digest("hex") }));
+  assert.equal(await result(await f.open().get(key)), "next");
+  assert.deepEqual(readdirSync(dir).sort(), [hash + ".json", next, unrelated].sort());
+  assert.equal(f.db.prepare("SELECT count(*) n FROM installation_settings WHERE key GLOB 'server_media_write:*'").get().n, 0);
+});

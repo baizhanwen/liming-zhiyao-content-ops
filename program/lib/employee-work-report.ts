@@ -1,3 +1,4 @@
+import { publicationCreditSql } from "./publication-credit";
 import { analysisWorkKindSql } from "./analysis-work-kind";
 import { publicPlatformWorkSql } from "./performance-visibility.ts";
 import { z } from "zod";
@@ -55,9 +56,10 @@ export async function loadEmployeeWorkReport(db: D1Database, input: { organizati
     SELECT aj.id AS job_id, aj.video_id, v.title, aj.source_ref, aj.status, aj.created_at, aj.completed_at
     FROM analysis_jobs aj LEFT JOIN videos v ON v.id = aj.video_id AND v.organization_id=aj.organization_id AND v.project_id=aj.project_id
     WHERE aj.organization_id = ? AND aj.project_id = ? AND aj.created_by = ?
-      AND substr(aj.created_at, 1, 10) BETWEEN ? AND ? AND ${analysisWorkKindSql("aj")} = 'analysis'
-    ORDER BY aj.created_at DESC LIMIT 100
-  `).bind(organizationId, projectId, employeeUserId, periodStart, periodEnd).all<AnalysisRow>();
+      AND (substr(aj.created_at, 1, 10) BETWEEN ? AND ? OR substr(aj.completed_at, 1, 10) BETWEEN ? AND ?)
+      AND ${analysisWorkKindSql("aj")} = 'analysis'
+    ORDER BY COALESCE(aj.completed_at, aj.created_at) DESC, aj.id LIMIT 100
+  `).bind(organizationId, projectId, employeeUserId, periodStart, periodEnd, periodStart, periodEnd).all<AnalysisRow>();
 
   const contentResult = await db.prepare(`
     SELECT ci.id AS content_item_id, ci.title, ci.status, ci.created_at,
@@ -72,17 +74,20 @@ export async function loadEmployeeWorkReport(db: D1Database, input: { organizati
 
   const [analysisTotals, contentTotals] = await Promise.all([
     db.prepare(`WITH jobs AS (
-        SELECT aj.status, ${analysisWorkKindSql("aj")} AS kind FROM analysis_jobs aj
-        WHERE aj.organization_id=? AND aj.project_id=? AND aj.created_by=? AND substr(aj.created_at,1,10) BETWEEN ? AND ?
-      ) SELECT COUNT(*) FILTER (WHERE kind='analysis') AS count,
-        COUNT(*) FILTER (WHERE kind='analysis' AND status='completed') AS completed,
-        COUNT(*) FILTER (WHERE kind='analysis' AND status='partial') AS partial,
-        COUNT(*) FILTER (WHERE kind='analysis' AND status IN ('failed','cancelled')) AS failed,
-        COUNT(*) FILTER (WHERE kind='transcript' AND status='completed') AS transcripts,
-        COUNT(*) FILTER (WHERE kind='reanalysis' AND status='completed') AS reanalyses
+        SELECT aj.status, ${analysisWorkKindSql("aj")} AS kind,
+          substr(aj.created_at,1,10) BETWEEN ? AND ? AS started,
+          substr(COALESCE(aj.completed_at,aj.created_at),1,10) BETWEEN ? AND ? AS finished
+        FROM analysis_jobs aj WHERE aj.organization_id=? AND aj.project_id=? AND aj.created_by=?
+      ) SELECT COUNT(*) FILTER (WHERE kind='analysis' AND started) AS count,
+        COUNT(*) FILTER (WHERE kind='analysis' AND (started OR finished)) AS detailCount,
+        COUNT(*) FILTER (WHERE kind='analysis' AND finished AND status='completed') AS completed,
+        COUNT(*) FILTER (WHERE kind='analysis' AND finished AND status='partial') AS partial,
+        COUNT(*) FILTER (WHERE kind='analysis' AND finished AND status IN ('failed','cancelled')) AS failed,
+        COUNT(*) FILTER (WHERE kind='transcript' AND finished AND status='completed') AS transcripts,
+        COUNT(*) FILTER (WHERE kind='reanalysis' AND finished AND status='completed') AS reanalyses
       FROM jobs`)
-      .bind(organizationId,projectId,employeeUserId,periodStart,periodEnd)
-      .first<{ count: number; completed: number; partial: number; failed: number; transcripts: number; reanalyses: number }>(),
+      .bind(periodStart, periodEnd, periodStart, periodEnd, organizationId, projectId, employeeUserId)
+      .first<{ count: number; detailCount: number; completed: number; partial: number; failed: number; transcripts: number; reanalyses: number }>(),
     db.prepare(`SELECT COUNT(*) AS count FROM content_items ci WHERE ci.organization_id=? AND ci.project_id=? AND ci.deleted_at IS NULL
       AND COALESCE(ci.assignee_user_id,ci.created_by)=? AND (substr(ci.created_at,1,10) BETWEEN ? AND ? OR EXISTS(
         SELECT 1 FROM content_versions ev WHERE ev.content_item_id=ci.id AND ev.organization_id=ci.organization_id AND ev.project_id=ci.project_id
@@ -92,7 +97,9 @@ export async function loadEmployeeWorkReport(db: D1Database, input: { organizati
 
   const versions = await db.prepare("SELECT COUNT(*) AS count FROM content_versions WHERE organization_id = ? AND project_id = ? AND created_by = ? AND substr(created_at, 1, 10) BETWEEN ? AND ?").bind(organizationId, projectId, employeeUserId, periodStart, periodEnd).first<CountRow>();
   const reviews = await db.prepare("SELECT COUNT(*) AS count FROM content_reviews WHERE organization_id = ? AND project_id = ? AND decided_by = ? AND decision IN ('approved', 'changes_requested') AND decided_at IS NOT NULL AND substr(decided_at, 1, 10) BETWEEN ? AND ?").bind(organizationId, projectId, employeeUserId, periodStart, periodEnd).first<CountRow>();
-  const publications = await db.prepare(`SELECT COUNT(*) AS count FROM publication_records WHERE organization_id = ? AND project_id = ? AND created_by = ? AND status = 'published' AND substr(${metricUtcSql("COALESCE(published_at, created_at)")}, 1, 10) BETWEEN ? AND ?`).bind(organizationId, projectId, employeeUserId, periodStart, periodEnd).first<CountRow>();
+  const publications = await db.prepare(`SELECT COUNT(*) AS count FROM (${publicationCreditSql})
+    WHERE organization_id = ? AND project_id = ? AND publisher = ? AND substr(credited_at, 1, 10) BETWEEN ? AND ?`)
+    .bind(organizationId, projectId, employeeUserId, periodStart, periodEnd).first<CountRow>();
 
   const worksResult = await db.prepare(`
     WITH stamps AS (
@@ -160,13 +167,13 @@ export async function loadEmployeeWorkReport(db: D1Database, input: { organizati
     viralWorks: viralCount,
   };
   return {
-    details: { analyses: { shown: analyses.length, total: summary.analysesStarted }, content: { shown: contentResult.results.length, total: summary.contentOwned } },
+    details: { analyses: { shown: analyses.length, total: numberValue(analysisTotals?.detailCount) }, content: { shown: contentResult.results.length, total: summary.contentOwned } },
     employee: { id: employeeUserId, name: employeeName }, period: { start: periodStart, end: periodEnd }, summary,
-    summaryText: `${employeeName}本期发起 ${summary.analysesStarted} 个首次分析任务，其中 ${summary.analysesCompleted} 个已完成，${summary.analysesPartial} 个仅部分完成。另完成 ${summary.transcriptsCompleted} 次口播提取和 ${summary.reanalysesCompleted} 次重新分析。主创或负责 ${summary.contentOwned} 个内容任务，产出 ${summary.versionsCreated} 个内容版本。${outcomes.length ? `已归因 ${outcomes.length} 条发布作品，其中 ${highCount} 条达到高表现标准${viralCount ? `、${viralCount} 条达到爆款标准` : ""}。` : "当前还没有可回溯到本人内容任务的发布作品。"}`,
+    summaryText: `${employeeName}本期发起 ${summary.analysesStarted} 个首次分析任务，本期完成 ${summary.analysesCompleted} 个，${summary.analysesPartial} 个仅部分完成。另完成 ${summary.transcriptsCompleted} 次口播提取和 ${summary.reanalysesCompleted} 次重新分析。主创或负责 ${summary.contentOwned} 个内容任务，产出 ${summary.versionsCreated} 个内容版本。${outcomes.length ? `已归因 ${outcomes.length} 条发布作品，其中 ${highCount} 条达到高表现标准${viralCount ? `、${viralCount} 条达到爆款标准` : ""}。` : "当前还没有可回溯到本人内容任务的发布作品。"}`,
     analyses: analyses.map((item) => ({ jobId: item.job_id, videoId: item.video_id, title: item.title?.trim() || item.source_ref, status: item.status, startedAt: item.created_at, completedAt: item.completed_at })),
     content: contentResult.results.map((item) => ({ contentItemId: item.content_item_id, title: item.title, status: item.status, createdAt: item.created_at, versionsCreated: numberValue(item.version_count), lastVersionAt: item.last_version_at })),
     outcomes,
     benchmark: { cohortSize: works.length, minimumHighSample: 5, minimumViralSample: 10, p80Views, p90Views, medianEngagementRate, p75EngagementRate, rule: "同空间同期仅播放量大于零的作品参与比较，获评作品须有互动。高表现要求至少 5 条样本、播放前 20% 且互动率不低于中位数。爆款要求至少 10 条样本、播放前 10% 且互动率达到前 25% 门槛。播放量并列跨越排名边界时不计入该档。" },
-    attribution: { unmatchedPublishedWorks: allWorks.filter((work) => !work.content_item_id).length, note: "分析按发起人统计，首次分析完成数只包含全部步骤都完成的任务。口播提取、重新分析和部分完成单列，导入的历史分析不计入。内容归属负责人，未指定时归属创建人。仅已匹配内容任务的作品参与结果归因。" + (works.some(work => (work.time_aliases || 0)>1) ? "历史最新时刻含重复快照，使用首个已保存值，原记录未改，请人工核对。" : "") },
+    attribution: { unmatchedPublishedWorks: allWorks.filter((work) => !work.content_item_id).length, note: "分析归发起人，发起量按创建日、完成量按完成日统计。缺少完成时间的历史记录沿用创建日。发布量归首次确认发布的人，缺少发布快照时归最后更新人。口播提取、重新分析和部分完成单列，导入的历史分析不计入。内容归属负责人，未指定时归属创建人。仅已匹配内容任务的作品参与结果归因。" + (works.some(work => (work.time_aliases || 0)>1) ? "历史最新时刻含重复快照，使用首个已保存值，原记录未改，请人工核对。" : "") },
   };
 }

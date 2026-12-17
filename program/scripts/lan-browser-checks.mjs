@@ -22,13 +22,16 @@ export async function runBrowserChecks({ origin, users, password, runDir, nextUr
       await page.waitForURL("**/analysis", { timeout: 20000 });
       const textarea = page.locator('textarea[name="url"]'); await textarea.waitFor();
       const title = `浏览器并发测试-${index}`;
-      await textarea.fill(nextUrl()); await page.locator('input[name="title"]').fill(title);
+      await textarea.fill(nextUrl());
+      const settings = page.locator("details.analysis-intake-settings");
+      if (!await settings.evaluate(element => element.open)) await settings.locator(":scope > summary").click();
+      await page.getByLabel("内部备注", { exact: false }).fill(title);
       return { page, user, index, title };
     }));
     // Real browser connection reuse: rejection followed by another POST.
     const uploadInput = pages[0].page.locator('input[name="file"]');
     await uploadInput.setInputFiles(Array.from({ length: 11 }, (_, index) => ({ name: `limit-${index}.mp4`, mimeType: "video/mp4", buffer: Buffer.from(`synthetic-${index}`) })));
-    await pages[0].page.getByText("每批最多选择 10 个文件，请分批提交。主机会逐条处理。", { exact: true }).waitFor();
+    await pages[0].page.getByText(/^每批最多选择 10 个文件，请分批提交/).waitFor();
     assert.equal(await uploadInput.evaluate(input => input.files.length), 0, "Oversized batch is cleared before any upload");
     // The actual upload UI must stop its batch and preserve file selection when
     // the result is unknown or an authorization/capacity/storage guard rejects it.
@@ -82,23 +85,36 @@ export async function runBrowserChecks({ origin, users, password, runDir, nextUr
     // Exercise the shared initialization hook with two accessible projects.
     // These reads use only synthetic data; no model or real business state is involved.
     const workspaceChecks = [
-      ["/knowledge", "/api/knowledge"], ["/topics", "/api/topics"],
+      ["/knowledge", "/api/knowledge"], ["/topics", "/api/inspiration-cards"],
       ["/content", "/api/content-items"], ["/workflow", "/api/workflow"],
       ["/memory", "/api/project-memory"], ["/inspiration", "/api/inspiration-cards"],
       ["/insights", "/api/analytics/accounts"],
     ];
     const workspacePage = pages[0].page;
-    for (const [route, endpoint] of workspaceChecks) {
-      const initial = workspacePage.waitForResponse(r => new URL(r.url()).pathname === endpoint && r.request().method() === "GET");
-      await workspacePage.goto(new URL(`${route}?organizationId=org-team&projectId=project-a`, origin).href);
-      assert.equal((await initial).status(), 200, `${route} initializes`);
-      const projectSelect = workspacePage.locator("select").filter({ has: workspacePage.locator('option[value="project-b"]') }).first();
-      await projectSelect.waitFor();
-      for (const projectId of ["project-b", "project-a"]) {
-        const changed = workspacePage.waitForResponse(r => new URL(r.url()).pathname === endpoint && new URL(r.url()).searchParams.get("projectId") === projectId && r.request().method() === "GET");
-        await projectSelect.selectOption(projectId);
-        assert.equal((await changed).status(), 200, `${route} switches to ${projectId}`);
+    // The project selector now lives on the shared Projects page. Switch
+    // there, then verify all seven entry points against the selected scope.
+    let previous;
+    for (const projectId of ["project-a", "project-b", "project-a"]) {
+      if (previous) {
+        await workspacePage.goto(new URL(`/projects?organizationId=org-team&projectId=${previous}`, origin).href);
+        const project = workspacePage.locator(".project-card").filter({
+          has: workspacePage.getByRole("heading", { name: projectId, exact: true }),
+        });
+        await project.locator(".project-enter-button").click();
+        await workspacePage.waitForURL(url => url.pathname === "/" && url.searchParams.get("projectId") === projectId);
       }
+      for (const [route, endpoint] of workspaceChecks) {
+        console.log("Checking workspace", projectId, route, endpoint);
+        const loaded = workspacePage.waitForResponse(response => {
+          const url = new URL(response.url());
+          return url.pathname === endpoint && response.request().method() === "GET" &&
+            url.searchParams.get("organizationId") === "org-team" && url.searchParams.get("projectId") === projectId;
+        });
+        await workspacePage.goto(new URL(`${route}?organizationId=org-team&projectId=${projectId}`, origin).href);
+        assert.equal((await loaded).status(), 200, `${route} loads ${projectId}`);
+        if (route === "/topics") assert.equal(new URL(workspacePage.url()).searchParams.get("view"), "inspiration");
+      }
+      previous = projectId;
     }
     assert.deepEqual(errors, [], "浏览器未处理异常");
     assert.deepEqual(failedRequests.filter(r => !r.message?.includes("ERR_ABORTED") && !r.injectedUploadDisconnect), [], "浏览器网络请求失败");

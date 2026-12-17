@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { accessSync, constants, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
+import { accessSync, constants, createWriteStream, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statfsSync, unlinkSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, open, rename, statfs, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -25,22 +25,72 @@ export function checkSpace(stats, bytes = 0) {
   }
 }
 
+// The installation lock must be held. Only clean up files owned by a
+// persisted write intent. A missing or corrupt index never retires old media.
+const writePrefix = "server_media_write:";
+const ownedFile = /^[a-f0-9]{64}-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.[a-z0-9]+$/;
+function recoverWrites(root, sqlite) {
+  const entries = sqlite.prepare("SELECT key, value FROM installation_settings WHERE key GLOB ?").all(writePrefix + "*");
+  for (const { key, value: previous } of entries) {
+    const file = key.slice(writePrefix.length);
+    const hash = file.slice(0, 64);
+    if (!ownedFile.test(file) || (previous && (!ownedFile.test(previous) ||
+        !previous.startsWith(hash + "-") || previous === file))) throw new Error("Invalid pending media write");
+    const dir = path.join(root, hash.slice(0, 2));
+    privateDirectory(lstatSync(dir));
+    const index = path.join(dir, hash + ".json");
+    const remove = name => {
+      const target = path.join(dir, name);
+      try {
+        if (!lstatSync(target).isFile()) throw new Error("Unsafe pending media file");
+        unlinkSync(target);
+      } catch (error) { if (error.code !== "ENOENT") throw error; }
+    };
+    let current;
+    try {
+      const stat = lstatSync(index);
+      if (!stat.isFile() || stat.size > 65536) throw new Error("Unsafe media index");
+      current = parseRecord(readFileSync(index, "utf8"), hash);
+    } catch (error) { if (error.code !== "ENOENT") throw error; }
+    if (current) {
+      const data = lstatSync(path.join(dir, current.file));
+      if (!data.isFile() || data.size !== current.size) throw new Error("Incomplete indexed media");
+    }
+    remove(file + ".part");
+    if (current?.file !== file) remove(file);
+    else if (previous) remove(previous);
+    sqlite.prepare("DELETE FROM installation_settings WHERE key=?").run(key);
+  }
+}
+
 // Pair the directory with this installation. An unmounted data disk must never
 // be silently replaced with a second empty media library.
 export function openMediaStore(home, sqlite) {
   const root = path.join(home, "media");
   const marker = path.join(root, ".store-id");
   const name = "server_media_store_id";
-  const id = sqlite.prepare("SELECT value FROM installation_settings WHERE key=?").get(name)?.value;
+  const pendingName = "server_media_binding_pending";
+  const setting = key => sqlite.prepare("SELECT value FROM installation_settings WHERE key=?").get(key)?.value;
+  const id = setting(name);
+  let expected = id;
   if (!id) {
     if (sqlite.prepare("SELECT 1 FROM media_assets WHERE status='active' LIMIT 1").get()) {
       throw new Error("Existing media references have no matching storage. Restore the original installation.");
     }
+    const pendingId = setting(pendingName);
     if (!existsSync(root)) mkdirSync(root, { mode: 0o700 });
     privateDirectory(lstatSync(root));
-    if (readdirSync(root).length) throw new Error("Refusing to attach an unrelated media directory");
+    const entries = readdirSync(root);
+    if (entries.length && (!pendingId || entries.length !== 1 || entries[0] !== ".store-id")) {
+      throw new Error("Refusing to attach an unrelated media directory");
+    }
     checkSpace(statfsSync(root));
-    writeFileSync(marker, randomUUID(), { flag: "wx", mode: 0o600 });
+    // Record our identity before creating the marker. A restart may complete
+    // only this installation's pending binding, never adopt a foreign store.
+    expected = pendingId ?? randomUUID();
+    if (!pendingId) sqlite.prepare("INSERT INTO installation_settings(key,value,updated_at) VALUES(?,?,?)")
+      .run(pendingName, expected, new Date().toISOString());
+    if (!entries.length) writeFileSync(marker, expected, { flag: "wx", mode: 0o600, flush: true });
   }
   function identity() {
     privateDirectory(lstatSync(root));
@@ -48,7 +98,6 @@ export function openMediaStore(home, sqlite) {
     if (!stat.isFile() || stat.size !== 36) throw new Error("Invalid media storage marker");
     return readFileSync(marker, "utf8");
   }
-  const expected = id ?? identity();
   function verifyStore() {
     if (identity() !== expected) throw new Error("Media storage identity mismatch");
   }
@@ -60,8 +109,12 @@ export function openMediaStore(home, sqlite) {
   }
   // A full disk should stop writes and fail readiness, while existing clips remain readable.
   verifyStore();
-  if (!id) sqlite.prepare("INSERT INTO installation_settings(key,value,updated_at) VALUES(?,?,?)")
-    .run(name, expected, new Date().toISOString());
+  if (!id) {
+    const bound = sqlite.prepare("UPDATE installation_settings SET key=?,updated_at=? WHERE key=? AND value=?")
+      .run(name, new Date().toISOString(), pendingName, expected);
+    if (bound.changes !== 1) throw new Error("Media binding interrupted");
+  }
+  recoverWrites(root, sqlite);
 
   // The instance lock ensures one Web process. Serialize operations per key
   // so reads pin an open descriptor before a replacement retires the old file.
@@ -129,6 +182,19 @@ export function openMediaStore(home, sqlite) {
         const digest = createHash("sha256");
         let size = 0, nextCheck = 0;
         let saved;
+        const intent = writePrefix + file;
+        sqlite.prepare("INSERT INTO installation_settings(key,value,updated_at) VALUES(?,?,?)")
+          .run(intent, record?.file ?? "", new Date().toISOString());
+        // A cleanup error must never turn an already published write into a
+        // failed one. Keep the intent until the next locked startup instead.
+        async function retire(files) {
+          try {
+            for (const filename of files) await unlink(filename).catch(error => {
+              if (error.code !== "ENOENT") throw error;
+            });
+            sqlite.prepare("DELETE FROM installation_settings WHERE key=?").run(intent);
+          } catch { console.warn("Media cleanup pending on restart"); }
+        }
         try {
           const input = value instanceof ReadableStream ? Readable.fromWeb(value)
             : value instanceof Blob ? Readable.fromWeb(value.stream()) : [Buffer.from(value)];
@@ -156,10 +222,10 @@ export function openMediaStore(home, sqlite) {
           await writeFile(staged, metadata, { flag: "wx", mode: 0o600, flush: true });
           await rename(staged, index);
         } catch (error) {
-          await Promise.allSettled([unlink(staged), unlink(target)]);
+          await retire([staged, target]);
           throw error;
         }
-        if (record) await unlink(path.join(dir, record.file)).catch(() => console.warn("Retired media file needs cleanup"));
+        await retire(record ? [path.join(dir, record.file)] : []);
         return describe(key, saved);
       }, true);
     },
@@ -184,13 +250,17 @@ async function readRecord(index, hash) {
   catch (error) { if (error.code === "ENOENT") return null; throw error; }
   try {
     if ((await handle.stat()).size > 65536) throw new Error("Invalid media metadata size");
-    const record = JSON.parse(await handle.readFile("utf8"));
-    if (!record.file?.startsWith(hash + "-") || !/^[a-f0-9]{64}-[a-f0-9-]{36}\.[a-z0-9]+$/.test(record.file) ||
-        !Number.isSafeInteger(record.size) || record.size < 1 || !/^[a-f0-9]{64}$/.test(record.etag)) {
-      throw new Error("Invalid media metadata");
-    }
-    return record;
+    return parseRecord(await handle.readFile("utf8"), hash);
   } finally { await handle.close(); }
+}
+
+function parseRecord(text, hash) {
+  const record = JSON.parse(text);
+  if (!ownedFile.test(record.file) || !record.file.startsWith(hash + "-") ||
+      !Number.isSafeInteger(record.size) || record.size < 1 || !/^[a-f0-9]{64}$/.test(record.etag)) {
+    throw new Error("Invalid media metadata");
+  }
+  return record;
 }
 
 function describe(key, record) {

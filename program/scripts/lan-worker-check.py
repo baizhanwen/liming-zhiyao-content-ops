@@ -55,7 +55,8 @@ def main() -> None:
     records, processed, completed_keys, recovery_times = [], [], [], []
     dropped_claim = dropped_completion = dropped_heartbeat = dropped_control = cancelled = False
     deadline = time.monotonic() + 110
-    failures = {jobs[1]: "SOURCE_NETWORK_FAILED", jobs[2]: "ANALYZER_STAGE_TIMEOUT", jobs[3]: "ANALYZER_PROCESS_CRASHED", jobs[5]: "CONTROL_CHECK_TIMEOUT", jobs[6]: "ANALYZER_STAGE_TIMEOUT"}
+    # The first failed ownership check stops the processor before it has a confirmed lease.
+    failures = {jobs[1]: "SOURCE_NETWORK_FAILED", jobs[2]: "ANALYZER_STAGE_TIMEOUT", jobs[3]: "ANALYZER_PROCESS_CRASHED", jobs[5]: "ANALYZER_CONTROL_UNAVAILABLE", jobs[6]: "ANALYZER_STAGE_TIMEOUT"}
 
     def transport(method, url, headers, body):
         nonlocal dropped_claim, dropped_completion, dropped_heartbeat, dropped_control, cancelled

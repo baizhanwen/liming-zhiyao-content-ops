@@ -1,3 +1,4 @@
+import { publicationCreditSql } from "./publication-credit";
 import { getD1 } from "../db/runtime";
 import { analysisWorkKindSql } from "./analysis-work-kind";
 
@@ -96,10 +97,10 @@ function workTaskProgressSql(isAdmin: boolean, byId: boolean) {
     )
     SELECT visible.*, CASE task.task_type
         WHEN 'video_analysis' THEN (
-          SELECT json_group_array(json_array(job.id, job.created_at, job.project_id)) FROM analysis_jobs job
+          SELECT json_group_array(json_array(job.id, COALESCE(job.completed_at, job.created_at), job.project_id)) FROM analysis_jobs job
           WHERE job.organization_id = task.organization_id AND job.created_by = task.assignee_user_id
             AND (task.project_id IS NULL OR job.project_id = task.project_id)
-            AND job.created_at >= task.starts_at AND job.created_at <= task.due_at AND job.status = 'completed'
+            AND COALESCE(job.completed_at, job.created_at) >= task.starts_at AND COALESCE(job.completed_at, job.created_at) <= task.due_at AND job.status = 'completed'
             AND ${analysisWorkKindSql("job")} = 'analysis'
         )
         WHEN 'topic' THEN (
@@ -122,11 +123,11 @@ function workTaskProgressSql(isAdmin: boolean, byId: boolean) {
             AND review.decision IN ('approved','changes_requested')
         )
         WHEN 'publish' THEN (
-          SELECT json_group_array(json_array(publication.id, COALESCE(publication.published_at, publication.updated_at), publication.project_id)) FROM publication_records publication
-          WHERE publication.organization_id = task.organization_id AND publication.updated_by = task.assignee_user_id
+          SELECT json_group_array(json_array(publication.id, publication.credited_at, publication.project_id))
+          FROM (${publicationCreditSql}) publication
+          WHERE publication.organization_id = task.organization_id AND publication.publisher = task.assignee_user_id
             AND (task.project_id IS NULL OR publication.project_id = task.project_id)
-            AND COALESCE(publication.published_at, publication.updated_at) >= task.starts_at
-            AND COALESCE(publication.published_at, publication.updated_at) <= task.due_at AND publication.status = 'published'
+            AND publication.credited_at BETWEEN task.starts_at AND task.due_at
         )
         ELSE NULL
       END AS deliveries

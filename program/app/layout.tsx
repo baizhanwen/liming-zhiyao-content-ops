@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import { InteractionFeedback } from "../components/InteractionFeedback";
 import "./globals.css";
 import "./form-controls.css";
+import "../components/standalone-page.css";
 
 export async function generateMetadata(): Promise<Metadata> {
   const requestHeaders = await headers();

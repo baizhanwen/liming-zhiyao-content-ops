@@ -250,3 +250,53 @@ test("the progress migration replays real legacy creation and manual audit event
     { action: "complete", status: "completed", percent: 100 },
   ]);
 });
+
+test("publish credit stays with the first publisher after another member corrects a link", async t => {
+  const { f, org, owner, project, first, context, add, create, list } = await setup(t);
+  await expectResponse(create({ taskType: "publish", targetCount: 1 }), 201);
+  const sample = { ...context, project_id: project };
+  const when = "2030-01-02T04:00:00+08:00"; // Jan 1 in UTC
+  add("topic_ideas", { ...sample, id: "topic", title: "Test", source_type: "manual" });
+  add("content_items", { ...sample, id: "item", topic_id: "topic", title: "Test", status: "published" });
+  add("content_versions", { id: "version", organization_id: org, project_id: project, content_item_id: "item",
+    version: 1, generation_mode: "manual", pack_json: "{}", full_script: "demo", short_script: "demo",
+    created_by: owner.userId, created_at: context.created_at });
+  const published = { ...sample, content_item_id: "item", content_version_id: "version", platform: "douyin",
+    updated_by: first, published_at: when };
+  add("publication_records", { ...published, id: "pub", status: "published" });
+  const actions = async user => (await f.load("lib/employee-work-report.ts").loadEmployeeWorkReport(f.db, {
+    organizationId: org, projectId: project, employeeUserId: user, employeeName: "test",
+    periodStart: "2030-01-01", periodEnd: "2030-01-01",
+  })).summary.publishingActions;
+  for (const correction of [false, true]) {
+    if (correction) {
+      add("published_copy_records", { ...published, id: "copy", publication_id: "pub", source_type: "publication",
+        created_by: first, title: "demo", body: "demo", content_format: "spoken_script", character_count: 4,
+        paragraph_count: 1, analysis_json: "{}" });
+      f.sqlite.prepare("UPDATE publication_records SET updated_by=?,external_url=? WHERE id='pub'")
+        .run(owner.userId, "https://example.invalid/demo");
+    }
+    assert.equal((await expectResponse(list(), 200)).workTasks[0].completed_count, 1);
+    assert.equal(await actions(first), 1);
+    assert.equal(await actions(owner.userId), 0);
+  }
+});
+
+test("cross-day completion counts on delivery day and never fills an expired task", async t => {
+  const { f, org, project, first, context, add, create, list } = await setup(t);
+  await expectResponse(create({ taskType: "video_analysis", targetCount: 1, dueAt: "2030-01-01T23:59:59.000Z" }), 201);
+  const sample = { ...context, project_id: project, created_by: first };
+  add("videos", { ...sample, id: "v", platform: "upload", source_type: "upload", title: "demo" });
+  add("analysis_jobs", { ...sample, id: "j", video_id: "v", source_type: "upload", source_ref: "demo",
+    idempotency_key: "original-demo", status: "completed",
+    created_at: "2030-01-01T23:59:01.000Z", completed_at: "2030-01-02T00:05:00.000Z" });
+  assert.equal((await expectResponse(list(), 200)).workTasks[0].completed_count, 0);
+  for (const [date, started, completed] of [["2030-01-01", 1, 0], ["2030-01-02", 0, 1]]) {
+    const report = await f.load("lib/employee-work-report.ts").loadEmployeeWorkReport(f.db, {
+      organizationId: org, projectId: project, employeeUserId: first, employeeName: "test", periodStart: date, periodEnd: date,
+    });
+    assert.equal(report.summary.analysesStarted, started);
+    assert.equal(report.summary.analysesCompleted, completed);
+    assert.deepEqual(report.details.analyses, { shown: 1, total: 1 });
+  }
+});

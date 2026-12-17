@@ -39,7 +39,7 @@ test("fresh slots require sustained headroom, never a burst of simultaneous poll
 });
 
 test("memory, CPU count and explicit ceiling all constrain concurrency", () => {
-  for (const [max, cores, memory, expected] of [[8, 2, 2048, 2], [8, 1, 8192, 1], [1, 8, 8192, 1], [8, 8, 1500, 1]]) {
+  for (const [max, cores, memory, expected] of [[4, 2, 1774, 1], [4, 2, 1792, 2], [8, 2, 2048, 2], [8, 1, 8192, 1], [1, 8, 8192, 1], [8, 8, 1500, 1]]) {
     const tick = host(max, cores, memory);
     for (let i = 0; i < 8; i++) tick(2);
     assert.equal(tick(2).limit, expected);

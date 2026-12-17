@@ -32,8 +32,11 @@ test("automatic task progress comes from real work records while custom tasks st
   assert.match(source, /FROM topic_ideas topic/);
   assert.match(source, /FROM content_items content/);
   assert.match(source, /FROM content_reviews review/);
-  assert.match(source, /FROM publication_records publication/);
-  assert.match(source, /job\.created_at >= task\.starts_at/);
+  const credit = await readFile(new URL("../lib/publication-credit.ts", import.meta.url), "utf8");
+  assert.match(source, /publicationCreditSql/);
+  assert.match(credit, /FROM publication_records p/);
+  assert.match(credit, /COALESCE\(snapshot\.created_by, p\.updated_by\) AS publisher/);
+  assert.match(source, /COALESCE\(job\.completed_at, job\.created_at\) >= task\.starts_at/);
   assert.match(itemRoute, /AUTOMATIC_TASK_PROGRESS/);
   assert.match(itemRoute, /task\.task_type !== "custom"/);
 });

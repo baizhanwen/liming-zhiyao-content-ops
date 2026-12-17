@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import "./standalone-page.css";
 
 export function StandalonePageHeading({ title, actions }: { title: string; actions?: ReactNode }) {
   return <header className="standalone-heading">

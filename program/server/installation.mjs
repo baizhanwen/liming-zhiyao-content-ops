@@ -66,20 +66,20 @@ function verifyKey(sqlite, config) {
   }
 }
 
-export function initialize(paths, migrations) {
+export function initialize(paths, migrations, { importing = false, modelKey } = {}) {
   if ([paths.db, paths.config, paths.code].some(file => existsSync(file))) {
     throw new Error("Existing server files detected. Initialization never replaces accounts, keys or data.");
   }
-  const atoms = parseAtoms();
+  const atoms = importing ? [] : parseAtoms();
   const setup = randomBytes(20).toString("hex");
   const config = {
-    MODEL_SETTINGS_ENCRYPTION_KEY: randomBytes(32).toString("hex"),
+    MODEL_SETTINGS_ENCRYPTION_KEY: modelKey ?? randomBytes(32).toString("hex"),
     ANALYZER_SERVICE_TOKEN: randomBytes(32).toString("hex"),
     FIRST_RUN_SETUP_CODE_HASH: digest(setup),
   };
   const write = (name, text) => writeFileSync(name, text, { flag: "wx", mode: 0o600 });
   write(paths.config, JSON.stringify(config, null, 2) + "\n");
-  write(paths.code, setup + "\n");
+  if (!importing) write(paths.code, setup + "\n");
   write(paths.db, "");
   const sqlite = openDatabase(paths.db);
   try {
@@ -88,7 +88,7 @@ export function initialize(paths, migrations) {
       sqlite.prepare("INSERT INTO installation_settings (key, value, updated_at) VALUES (?, ?, ?)")
         .run(fingerprintName, digest(config.MODEL_SETTINGS_ENCRYPTION_KEY), new Date().toISOString());
       // Only seed on a fresh installation. Upgrades must preserve edited libraries.
-      sqlite.exec(buildSql(atoms));
+      if (!importing) sqlite.exec(buildSql(atoms));
     });
     return { ...status, knowledgeAtoms: atoms.length };
   } finally { sqlite.close(); }

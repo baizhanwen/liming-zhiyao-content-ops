@@ -23,7 +23,7 @@ export async function POST(request: Request, context: { params: Promise<{ conten
     if (expectedVersion !== undefined && expectedVersion !== item.current_version) return apiError("CONTENT_VERSION_CONFLICT", "稿件已更新，请刷新并核对当前版本后再登记发布。", 409);
     if (status === "published" && !["publish_ready", "published"].includes(item.status)) return apiError("PUBLISH_READY_REQUIRED", "内容必须先通过审核并进入待发布状态。", 409);
     if (status === "published" && !await db.prepare("SELECT id FROM content_reviews WHERE content_version_id = ? AND organization_id = ? AND project_id = ? AND review_stage = 'internal' AND decision = 'approved'").bind(item.version_id, organizationId, projectId).first()) return apiError("CURRENT_VERSION_APPROVAL_REQUIRED", "当前版本尚未通过内部审核，请先重新提交审核。", 409);
-    const existing = publicationId ? await db.prepare("SELECT id, content_version_id, schedule_id, updated_at FROM publication_records WHERE id = ? AND content_item_id = ? AND organization_id = ? AND project_id = ?").bind(publicationId, contentId, organizationId, projectId).first<{ id:string; content_version_id:string; schedule_id:string|null; updated_at:string }>() : null;
+    const existing = publicationId ? await db.prepare("SELECT id, content_version_id, schedule_id, updated_at, status, published_at, updated_by FROM publication_records WHERE id = ? AND content_item_id = ? AND organization_id = ? AND project_id = ?").bind(publicationId, contentId, organizationId, projectId).first<{ id:string; content_version_id:string; schedule_id:string|null; updated_at:string; status:string; published_at:string|null; updated_by:string }>() : null;
     if (publicationId && !existing) return apiError("PUBLICATION_NOT_FOUND", "发布记录不存在。", 404);
     if (existing && existing.content_version_id !== item.version_id) return apiError("PUBLICATION_VERSION_MISMATCH", "这条发布记录属于旧稿件版本，请为当前版本新建发布记录。", 409);
     if (existing && !expectedUpdatedAt) return apiError("PUBLICATION_REVISION_REQUIRED","请刷新发布记录并携带读取到的版本后再修改。",400);
@@ -31,7 +31,11 @@ export async function POST(request: Request, context: { params: Promise<{ conten
     const scheduleQuery = "SELECT id,updated_at FROM content_schedules WHERE content_item_id=? AND organization_id=? AND project_id=? AND content_version_id=? AND platform=? AND (status IN ('planned','ready') OR (id=? AND status='published')) ORDER BY updated_at DESC,id LIMIT 1";
     const scheduleBindings = [contentId,organizationId,projectId,item.version_id,platform,existing?.schedule_id||""];
     const schedule = await db.prepare(scheduleQuery).bind(...scheduleBindings).first<{id:string;updated_at:string}>();
-    const user=await ensureUser(identity),now=nextWriteTimestamp(existing?.updated_at || item.updated_at),recordId=existing?.id??crypto.randomUUID(),actualPublishedAt=status==="published"?(publishedAt||new Date().toISOString()):null;
+    const user=await ensureUser(identity),now=nextWriteTimestamp(existing?.updated_at || item.updated_at),recordId=existing?.id??crypto.randomUUID();
+    const priorPublisher = existing?.status === "published" ? existing.updated_by : null;
+    const actualPublishedAt = status === "published"
+      ? publishedAt || existing?.published_at || (priorPublisher && existing?.updated_at) || new Date().toISOString()
+      : null;
     const mutate = (operationSql:string,auditId:string) => {
     const statements = [existing
       ? db.prepare(`UPDATE publication_records SET schedule_id = ?, platform = ?, status = ?, external_id = ?, external_url = ?, published_at = ?, error_message = ?, updated_by = ?, updated_at = ? WHERE id = ? AND content_item_id = ? AND organization_id = ? AND project_id = ? AND content_version_id = ? AND ${operationSql}`).bind(schedule?.id || null, platform, status, externalId || null, externalUrl || null, actualPublishedAt, errorMessage || null, user.id, now, recordId, contentId, organizationId, projectId, item.version_id, auditId)
@@ -52,7 +56,7 @@ export async function POST(request: Request, context: { params: Promise<{ conten
         character_count = excluded.character_count, paragraph_count = excluded.paragraph_count,
         monetization_types_json = excluded.monetization_types_json, analysis_json = excluded.analysis_json,
         updated_by = excluded.updated_by, updated_at = excluded.updated_at, deleted_at = NULL`)
-        .bind(crypto.randomUUID(), organizationId, projectId, contentId, item.version_id, recordId, item.title, historicalBody, platform, actualPublishedAt, externalUrl || null, historicalAnalysis.characterCount, historicalAnalysis.paragraphCount, JSON.stringify(historicalAnalysis.monetizationTypes), JSON.stringify(historicalAnalysis), user.id, user.id, now, now, auditId));
+        .bind(crypto.randomUUID(), organizationId, projectId, contentId, item.version_id, recordId, item.title, historicalBody, platform, actualPublishedAt, externalUrl || null, historicalAnalysis.characterCount, historicalAnalysis.paragraphCount, JSON.stringify(historicalAnalysis.monetizationTypes), JSON.stringify(historicalAnalysis), priorPublisher ?? user.id, user.id, now, now, auditId));
     }
     return statements;
     };
