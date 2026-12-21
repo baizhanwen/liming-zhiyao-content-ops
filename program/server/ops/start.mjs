@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 import { promisify, parseArgs } from "node:util";
 import { browserOrigin, openAccounts, operationsHome, OpsError } from "./auth.mjs";
 import { createMonitor, readSummary } from "./monitor.mjs";
+import { embeddedPath, operationsOrigin, workbenchOrigin } from "./entry.mjs";
 
 const assets = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
@@ -127,6 +128,18 @@ export async function startOperations({
       if (!origins.has(requestOrigin) || (req.headers.origin && req.headers.origin !== requestOrigin)
           || req.headers.forwarded || req.headers["x-forwarded-for"] || req.headers["x-forwarded-host"]) {
         throw new OpsError(403, "仅允许通过本机运维端口访问。");
+      }
+      // Only the read-only, forwarded listener can render in the private workbench.
+      // Keep the normal login, enrollment page and all API responses unframeable.
+      if (req.method === "GET" && req.url === embeddedPath && !local && !allowRestart
+          && tunnelPort && requestOrigin === operationsOrigin && requestOrigin === browserOrigin(tunnelPort)) {
+        const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+        res.removeHeader("X-Frame-Options");
+        res.setHeader("Content-Security-Policy", String(res.getHeader("Content-Security-Policy"))
+          .replace("frame-ancestors 'none'", "frame-ancestors " + workbenchOrigin));
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(html.replace("<html ", '<html data-workbench="' + workbenchOrigin + '" '));
+        return;
       }
       const asset = assets.get(req.url);
       if (req.method === "GET" && asset) {

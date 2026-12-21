@@ -25,6 +25,7 @@ export async function runBrowserChecks({ origin, users, password, runDir, nextUr
       await textarea.fill(nextUrl());
       const settings = page.locator("details.analysis-intake-settings");
       if (!await settings.evaluate(element => element.open)) await settings.locator(":scope > summary").click();
+      assert.equal(await settings.getByRole("checkbox", { name: "用 AI 整理口播稿" }).isChecked(), true);
       await page.getByLabel("内部备注", { exact: false }).fill(title);
       return { page, user, index, title };
     }));
@@ -72,7 +73,9 @@ export async function runBrowserChecks({ origin, users, password, runDir, nextUr
       const response = page.waitForResponse(r => r.url().endsWith("/api/videos/from-url") && r.request().method() === "POST");
       await page.locator('form:has(textarea[name="url"]) button').click();
       assert.equal((await response).status(), 202);
-      await page.locator(".analysis-row").filter({ hasText: title }).waitFor();
+      const row = page.locator(".analysis-row").filter({ hasText: title });
+      await row.waitFor();
+      assert.doesNotMatch(await row.innerText(), /匿名采集\s*·\s*标准模式|纯视觉模式\s*·\s*省时\s*·\s*受控并行/);
     }));
     await pages[0].page.screenshot({ path: path.join(runDir, "browser-analysis.png"), fullPage: true });
     await Promise.all(pages.map(async ({ page, title }) => {

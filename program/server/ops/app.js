@@ -1,4 +1,12 @@
 "use strict";
+const workbench = document.documentElement.dataset.workbench;
+if (workbench && window.parent !== window) {
+  const reportHeight = () => window.parent.postMessage({
+    type: "liming:operations-layout", height: Math.ceil(document.body.getBoundingClientRect().height),
+  }, workbench);
+  new ResizeObserver(reportHeight).observe(document.body);
+  window.addEventListener("load", reportHeight);
+}
 const select = selector => document.querySelector(selector);
 const text = (id, value) => { select("#" + id).textContent = value; };
 const element = (name, label, css = "") => {
@@ -93,8 +101,12 @@ async function fromLink() {
   catch (error) { showForm("login"); text("gateError", reason(error)); }
   finally { select("#switch").hidden = select("#switch").disabled = false; }
 }
-window.addEventListener("hashchange", fromLink);
-void fromLink();
+if (workbench) {
+  select("#switch").hidden = true;
+} else {
+  window.addEventListener("hashchange", fromLink);
+  void fromLink();
+}
 function exit(message = "") {
   clearTimeout(expiry);
   token = ""; tab = "overview"; command = "";
@@ -103,7 +115,8 @@ function exit(message = "") {
   select("#gate").hidden = false;
   select("nav").hidden = select("#logout").hidden = true;
   text("identity", "内部工作区");
-  for (const id of ["message", "checks", "rows", "result", "services", "queue", "alerts"]) text(id, "");
+  for (const id of ["message", "checks", "rows", "result", "services", "queue", "queueStamp",
+    "capacity", "capacityReason", "alerts"]) text(id, "");
   showForm("login");
   text("gateError", message);
 }
@@ -167,6 +180,34 @@ function line(name, state, note) {
   row.append(label, badge(state));
   return row;
 }
+function stat(label, value, css = "") {
+  const box = element("div", null, "stat " + css);
+  box.append(element("small", label), element("strong", value ?? "—"));
+  return box;
+}
+function waitTime(seconds) {
+  if (seconds == null) return "—";
+  if (seconds < 60) return seconds + "秒";
+  if (seconds < 3600) return Math.floor(seconds / 60) + "分" + seconds % 60 + "秒";
+  if (seconds < 86400) return Math.floor(seconds / 3600) + "小时" + Math.floor(seconds % 3600 / 60) + "分";
+  return Math.floor(seconds / 86400) + "天" + Math.floor(seconds % 86400 / 3600) + "小时";
+}
+function displayQueue({ queue, sampleAt }) {
+  text("queueStamp", "全平台 · " + (queue ? new Date(sampleAt).toLocaleTimeString("zh-CN", { hour12: false }) + " 采样" : "数据暂不可用"));
+  const total = stat("未结束任务", queue?.total, "queue-total");
+  if (queue?.limit) {
+    const bar = element("progress");
+    bar.setAttribute("aria-label", "视频分析队列占用");
+    bar.max = queue.limit;
+    bar.value = queue.total;
+    total.querySelector("strong").append(element("small", " / " + queue.limit));
+    if (queue.total >= queue.limit) total.append(element("span", "队列已满", "badge warning"));
+    total.append(bar);
+  }
+  select("#queue").replaceChildren(
+    stat("排队中", queue?.waiting, "queue-waiting"), stat("处理中", queue?.running),
+    stat("停止中", queue?.stopping), stat("最长等待", waitTime(queue?.maxWaitSeconds), "queue-duration"), total);
+}
 function display({ status: s, user, allowRestart }) {
   const controls = user.control && (s.local || allowRestart);
   text("identity", user.name + (controls ? " · 已授权" : " · 只读"));
@@ -185,19 +226,19 @@ function display({ status: s, user, allowRestart }) {
     media: s.local ? "本机开发目录" : "私有文件目录 · 读写与空间检查",
     analyzer: s.heartbeat ? "最近心跳 " + clock(s.heartbeat) : "暂无有效心跳" };
   select("#services").replaceChildren(...Object.keys(notes).map(k => line(services[k], s.states[k], notes[k])));
-  select("#queue").replaceChildren(...[["waiting", "等待中"], ["running", "处理中"], ["stopping", "停止中"]].map(([field, label]) => {
-    const box = element("div", null, "stat");
-    box.append(element("small", label), element("strong", s.queue?.[field] ?? "—"));
-    return box;
-  }));
+  displayQueue(s);
+  select("#capacity").replaceChildren(stat("当前并发上限", s.capacity?.limit), stat("配置上限", s.capacity?.max));
   const alerts = [];
+  text("capacityReason", "暂无并发数据");
   if (s.capacity) {
-    const { limit, max, reason } = s.capacity;
+    const { limit, reason } = s.capacity;
     const why = { warming: "正在采样", cooldown: "等待负载稳定", ready: "按需扩容", memory: "内存余量不足",
       cpu: "CPU 繁忙", ceiling: "已达到当前资源上限", unknown: "采样异常，按单任务运行" };
-    alerts.push(element("p", "当前并发上限 " + limit + " · 配置上限 " + max + " · " + why[reason]));
+    text("capacityReason", why[reason]);
     if (s.queue && s.queue.running + s.queue.stopping > limit) alerts.push(element("p", "正在等待已有任务结束，暂不领取新任务。"));
   }
+  if (s.queue?.recovering) alerts.push(element("p", "排队任务中有 " + s.queue.recovering + " 项等待恢复。"));
+  if (s.queue?.unclassified) alerts.push(element("p", "另有 " + s.queue.unclassified + " 项占用队列名额，状态待核查。"));
   if (s.queue) alerts.push(element("p", "过去 24 小时失败 " + s.queue.failed + " 项，长时间无进度 " + s.queue.stale + " 项。"));
   else alerts.push(element("p", "暂时无法读取队列，未知项不计作零。"));
   const issues = Object.entries(s.states).filter(([, state]) => !["ok", "unknown"].includes(state));

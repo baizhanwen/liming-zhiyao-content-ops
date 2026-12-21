@@ -10,12 +10,12 @@ import { VideoLibraryWorkspace } from "./VideoLibraryWorkspace";
 import { useAnalysisProfile } from "./useAnalysisProfile";
 import type { VisualAnalysisMode } from "../lib/visual-analysis-mode";
 import { VisualAnalysisModeSelect, visualAnalysisModeLabels } from "./VisualAnalysisModeSelect";
-import { readVisualSamplingLevel, visualSamplingLevelLabels, type VisualSamplingLevel } from "../lib/visual-sampling-level";
+import { visualSamplingLevelLabels, type VisualSamplingLevel } from "../lib/visual-sampling-level";
 import { VisualSamplingLevelSelect } from "./VisualSamplingLevelSelect";
-import { analysisExecutionModeLabels, normalizeAnalysisExecutionMode, type AnalysisExecutionMode } from "../lib/analysis-execution-mode";
+import { analysisExecutionModeLabels, type AnalysisExecutionMode } from "../lib/analysis-execution-mode";
 import { AnalysisExecutionModeSelect } from "./AnalysisExecutionModeSelect";
 import { AnalysisCollectionModeSelect } from "./AnalysisCollectionModeSelect";
-import { ANALYSIS_COLLECTION_MODE_LABELS, normalizeAnalysisCollectionMode, type AnalysisCollectionMode } from "../lib/analysis-collection-mode";
+import { normalizeAnalysisCollectionMode, type AnalysisCollectionMode } from "../lib/analysis-collection-mode";
 import TaskProgress, { initialTaskRefresh, type TaskRefreshState } from "./TaskProgress";
 import type { TaskProgressSnapshot } from "../lib/task-progress-view";
 import { VIDEO_LIST_REFRESH_MS, videoListParams, watchVisibleRefresh, type VideoListQuery } from "../lib/video-list-refresh";
@@ -193,7 +193,7 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
   const [executionMode, setExecutionMode] = useState<AnalysisExecutionMode>("controlled_parallel");
   const [collectionMode, setCollectionMode] = useState<AnalysisCollectionMode>("anonymous");
   const [retryCollectionModes, setRetryCollectionModes] = useState<Record<string, AnalysisCollectionMode>>({});
-  const [transcriptReviewEnabled, setTranscriptReviewEnabled] = useState(false);
+  const [transcriptReviewEnabled, setTranscriptReviewEnabled] = useState(true);
   const [uploadEstimates, setUploadEstimates] = useState<UploadEstimate[]>([]);
   const [inspectingFiles, setInspectingFiles] = useState(false);
   const uploadSelectionVersion = useRef(0);
@@ -295,7 +295,7 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
       if (!response.ok) { setError(await readError(response)); return; }
       const body = await response.json() as { video: Video; job: Job; reused?: boolean };
       if (taskReader.current !== requestedScope) return;
-      requestedScope?.reader.invalidate(); appendCreated(body); formElement.reset(); setTranscriptReviewEnabled(false);
+      requestedScope?.reader.invalidate(); appendCreated(body); formElement.reset(); setTranscriptReviewEnabled(true);
       void loadVideos(organizationId, projectId).catch(() => undefined);
       setSubmitMessage(body.reused ? "该视频已有分析记录，已直接复用到当前项目。" : "已加入分析队列，将逐条处理。页面会自动更新进度，完成后可直接查看结果。");
     } catch (reason) { if (taskReader.current === requestedScope) setError(reason instanceof Error ? reason.message : "链接入库失败，请稍后重试。"); }
@@ -546,16 +546,15 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
           <section>
             <h3>通用设置</h3>
             <AnalysisModeControls visualAnalysisMode={visualAnalysisMode} onVisualMode={setVisualAnalysisMode} visualSamplingLevel={visualSamplingLevel} onSamplingLevel={setVisualSamplingLevel} executionMode={executionMode} onExecutionMode={setExecutionMode} disabled={loading || submitting} />
-            <p>{visualAnalysisMode === "vision_only" && "纯视觉跳过本地 OCR，口播照常转写。"}三档均保留画面分析，省时档减少采样密度。{executionMode === "controlled_parallel" ? "受控并行会增加瞬时资源占用，电脑卡顿时可切换到串行。" : "串行先完成口播准备，再处理画面。"}</p>
           </section>
           <section>
-            <h3>链接采集设置</h3>
+            <h3>链接采集</h3>
             <div className="analysis-collection-row">
               <AnalysisCollectionModeSelect compact value={collectionMode} onChange={setCollectionMode} disabled={loading || submitting} />
               <details className="analysis-cookie-settings" open={collectionMode === "cookie"}>
-                <summary>{uploadedCookieReady ? "管理 Cookie · 已上传" : "上传 Cookie"}</summary>
+                <summary>{uploadedCookieReady ? "管理 Cookie" : "上传 Cookie"}<ChevronDown size={14} aria-hidden="true" /></summary>
                 <div className="analysis-cookie-content">
-                  <p>{uploadedCookieReady ? "当前公司已保存抖音 Cookie。登录失效时请更新。" : "在已登录抖音的浏览器导出 Netscape 格式 cookies.txt，再上传到当前公司。"}</p>
+                  <p>{uploadedCookieReady ? "已上传，登录失效时请更新。" : "请上传从抖音导出的 Netscape 格式 cookies.txt。"}</p>
                   {service?.canManageCookies ? <>
                     <input ref={cookieFileRef} className="sr-only" type="file" accept=".txt,text/plain" onChange={updateDouyinCookies} disabled={cookieUpdating || cookieDeleting} aria-label="选择抖音 cookies.txt" />
                     <div className="analysis-cookie-actions">
@@ -567,18 +566,15 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
                 </div>
               </details>
             </div>
-            {collectionMode === "cookie" && !uploadedCookieReady && <p className="analysis-cookie-required" role="status">请先上传当前公司的 Cookie，再提交链接。</p>}
-            <div>
-              <label className="analysis-transcript-review-toggle">
-                <input type="checkbox" form="analysis-link-intake" name="transcriptReviewEnabled" checked={transcriptReviewEnabled} onChange={(event) => setTranscriptReviewEnabled(event.target.checked)} disabled={loading || submitting} aria-describedby="analysis-transcript-review-help" />
-                <span>用 AI 整理口播稿</span>
-              </label>
-              <p id="analysis-transcript-review-help">开启后将完整转写一次交给 AI，结合全文纠错、去重复、理顺表达。分析使用优化稿，原稿保留。未勾选时直接使用原始转写。</p>
-            </div>
-            <label className="analysis-intake-note" htmlFor="analysis-url-note">内部备注（可选）
-              <input id="analysis-url-note" form="analysis-link-intake" name="title" maxLength={120} placeholder="例如：管理者选题参考" />
+            {collectionMode === "cookie" && !uploadedCookieReady && <p className="analysis-cookie-required" role="status">上传 Cookie 后可提交链接。</p>}
+            <label className="analysis-intake-note field-compact" htmlFor="analysis-url-note">内部备注
+              <input id="analysis-url-note" form="analysis-link-intake" name="title" maxLength={120} placeholder="可选" />
             </label>
-            <p>原片最长 60 分钟、最大 1 GiB，浏览器采集最多等待 15 分钟。</p>
+            <label className="analysis-transcript-review-toggle">
+              <input type="checkbox" form="analysis-link-intake" name="transcriptReviewEnabled" checked={transcriptReviewEnabled} onChange={(event) => setTranscriptReviewEnabled(event.target.checked)} disabled={loading || submitting} aria-describedby="analysis-transcript-review-help" />
+              <span>用 AI 整理口播稿</span>
+            </label>
+            <span id="analysis-transcript-review-help" className="sr-only">将完整转写交给 AI 整理，保留原稿。取消勾选则使用原稿。</span>
           </section>
         </div>
       </details>
@@ -624,7 +620,6 @@ function VideoAnalysisWorkspace({ initialOrganizationId = "", initialProjectId =
             </div>
             <div className="analysis-status">
               <span className={`status ${failed || stale ? "danger" : partial ? "warning" : !missingReport && (reportGenerated || job?.status === "completed") ? "success" : "neutral"}`}>{missingReport ? "尚未分析" : stale ? "待恢复" : reportGenerated ? "报告已生成" : importState?.label || statusLabels[job?.status || "pending"] || job?.status}</span>
-              {job && <small className="job-profile">{video.source_type === "url" && `${ANALYSIS_COLLECTION_MODE_LABELS[normalizeAnalysisCollectionMode(job.collection_mode)]} · `}{profileLabels[job.analysis_profile || "standard"] || "历史模式"} · {visualAnalysisModeLabels[job.visual_analysis_mode === "vision_only" ? "vision_only" : "hybrid"]} · {readVisualSamplingLevel(job.visual_sampling_level) ? visualSamplingLevelLabels[job.visual_sampling_level!] : "历史采样"} · {analysisExecutionModeLabels[normalizeAnalysisExecutionMode(job.execution_mode)]}</small>}
               {(job?.resume_count ?? 0) > 0 && <small>已续跑 {job?.resume_count} 次</small>}
               {missingReport && <a href={detailHref}>{canWrite && !video.is_reference ? "查看素材并分析" : "查看素材"}</a>}
               {!missingReport && (job?.status === "completed" || job?.status === "partial") && <a href={detailHref}>查看结果</a>}

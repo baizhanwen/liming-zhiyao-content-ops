@@ -17,18 +17,36 @@ export function collectSummary(db, mediaPath, verifyDb, verifyMedia, now = Date.
     const stale = new Date(now - 600000).toISOString();
     const worker = db.prepare("SELECT MAX(last_seen_at) AS seen FROM analyzer_workers WHERE status='online'").get();
     sample.heartbeat = Date.parse(worker?.seen) || null;
-    sample.queue = db.prepare(`
-      SELECT count(*) FILTER (WHERE j.status='pending' OR (j.status!='cancelled' AND j.lease_expires_at <= ?)) AS waiting,
-        count(*) FILTER (WHERE j.status NOT IN ('pending','cancelled') AND j.lease_expires_at > ?) AS running,
-        count(*) FILTER (WHERE j.status='cancelled' AND j.lease_expires_at > ?) AS stopping,
-        count(*) FILTER (WHERE j.status NOT IN ('pending','cancelled') AND
-          (j.last_heartbeat_at IS NULL OR j.last_heartbeat_at < ?) AND j.updated_at < ?) AS stale,
-        (SELECT count(*) FROM analysis_jobs WHERE status='failed' AND updated_at>=?) AS failed
-      FROM analysis_jobs j JOIN videos v ON v.id=j.video_id AND v.project_id=j.project_id
-        AND v.organization_id=j.organization_id AND v.deleted_at IS NULL
-      WHERE j.status IN ('pending','queued','downloading','processing','transcribing','extracting','analyzing')
-         OR (j.status='cancelled' AND j.lease_expires_at > ?)
-    `).get(iso, iso, iso, stale, stale, recent, iso);
+    // Count slots as in 0049_analysis_queue_limits. Only claimable jobs can be waiting.
+    const { oldest, ...queue } = db.prepare(`
+      WITH active AS (
+        SELECT j.status, j.last_heartbeat_at, j.updated_at,
+          CASE WHEN j.status='cancelled' THEN 'stopping'
+               WHEN j.status!='pending' AND j.lease_expires_at > :now THEN 'running'
+               WHEN v.id IS NOT NULL AND j.status='pending' THEN 'pending'
+               WHEN v.id IS NOT NULL AND j.lease_expires_at <= :now AND j.recovery_attempt_count < 3 THEN 'recovery'
+          END AS phase,
+          CASE WHEN j.status='pending' THEN COALESCE(j.enqueued_at,j.created_at)
+               ELSE j.lease_expires_at END AS waiting_since
+        FROM analysis_jobs j LEFT JOIN videos v ON v.id=j.video_id AND v.project_id=j.project_id
+          AND v.organization_id=j.organization_id AND v.deleted_at IS NULL
+        WHERE j.status IN ('pending','queued','downloading','processing','transcribing','extracting','analyzing')
+           OR (j.status='cancelled' AND j.lease_expires_at > :now)
+      )
+      SELECT count(*) AS total,
+        count(*) FILTER (WHERE phase IN ('pending','recovery')) AS waiting,
+        count(*) FILTER (WHERE phase='recovery') AS recovering,
+        min(waiting_since) FILTER (WHERE phase IN ('pending','recovery')) AS oldest,
+        count(*) FILTER (WHERE phase='running') AS running,
+        count(*) FILTER (WHERE phase='stopping') AS stopping,
+        count(*) FILTER (WHERE status NOT IN ('pending','cancelled') AND
+          (last_heartbeat_at IS NULL OR last_heartbeat_at < :stale) AND updated_at < :stale) AS stale,
+        (SELECT count(*) FROM analysis_jobs WHERE status='failed' AND updated_at>=:recent) AS failed
+      FROM active
+    `).get({ now: iso, stale, recent });
+    const since = Date.parse(oldest);
+    queue.maxWaitSeconds = Number.isFinite(since) && since <= now ? Math.floor((now - since) / 1000) : null;
+    sample.queue = queue;
     sample.database = true;
   } catch { /* Schema, storage or database failure. Never export raw diagnostics. */ }
   return sample;

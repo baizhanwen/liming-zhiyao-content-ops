@@ -323,7 +323,6 @@ td small { display: block; margin-top: 2px; color: var(--subtle); }
 .analysis-status { display: grid; justify-items: end; gap: 6px; }.analysis-status small { color: var(--subtle); font-size: 10px; font-variant-numeric: tabular-nums; }.analysis-status button { border: 0; color: var(--danger); background: transparent; font-size: 11px; font-weight: 650; cursor: pointer; }
 .job-checkpoint { width: fit-content; padding: 3px 6px; border-radius: 999px; color: var(--success) !important; background: var(--success-soft); font-weight: 700; }
 .analysis-status a { color: var(--brand); font-size: 11px; font-weight: 700; text-decoration: none; }
-.analysis-status .job-profile { color: var(--brand); font-weight: 700; }
 .queue-baseline { align-self: center; color: var(--subtle); font-size: 10px; }.job-timing { display: block; margin-top: 6px; color: var(--brand) !important; font-weight: 650; }.analysis-copy .job-guidance { margin-top: 7px; padding: 8px 10px; border-left: 3px solid #d7a56d; border-radius: 0 7px 7px 0; color: #76512c; background: #fff8ef; font-size: 10px; line-height: 1.55; }.analysis-copy .job-guidance strong { font-size: inherit; }
 .analysis-ingest { position: sticky; top: 88px; }
 .analysis-ingest .create-panel { position: static; }

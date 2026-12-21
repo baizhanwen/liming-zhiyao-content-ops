@@ -1,4 +1,18 @@
 *{box-sizing:border-box}
+html[data-workbench]{background:white}
+[data-workbench] header:has(nav[hidden]),[data-workbench] .brand{display:none}
+[data-workbench] .frame{width:100%}
+[data-workbench] #gate{min-height:0;padding:clamp(16px,5vw,56px) clamp(8px,3vw,32px);border-radius:14px}
+[data-workbench] .bar{min-height:48px;padding-top:0}
+[data-workbench] nav button{height:48px}
+[data-workbench] #console{padding:14px 0 5px}
+[data-workbench] #screen{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+[data-workbench] #stamp{margin-top:0}
+[data-workbench] .person{max-width:100%}
+[data-workbench] .heading{margin-bottom:14px}
+[data-workbench] .line{padding-block:10px}
+[data-workbench] .line:last-child{padding-bottom:0}
+[data-workbench] .panel:not(.access){padding:18px}
 :root{--ink:#183936;--soft:#536d64;--muted:#60786f;--line:#dce7e1;--brand:#10766f;--dark:#095e57;--mint:#e3f3eb;--bg:#f4f8f5;--amber:#795b19;--amberbg:#fbf0c5;--red:#b44c48;--redbg:#fbefed;--white:#fff;font-family:"SF Pro Display","PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:var(--ink);background:var(--bg);font-size:14px;line-height:1.55}
 [hidden]{display:none!important}
 body,h1,h2,p{margin:0}
@@ -79,9 +93,24 @@ progress::-moz-progress-bar{background:var(--brand)}
 .ok,.accepted{color:#226c50;background:#e6f4e9}
 .warning,.requested{color:var(--amber);background:var(--amberbg)}
 .offline,.error-state,.denied,.failed{color:var(--red);background:var(--redbg)}
-#queue{grid-template-columns:repeat(3,1fr);gap:10px;margin-block:24px}
+#queue{grid-template-columns:1fr 1fr 1fr 1.45fr 1.8fr;gap:0}
+.queue-panel .row{flex-wrap:wrap;gap:4px 12px;margin-bottom:16px}
+#queue .stat{padding-inline:clamp(14px,3vw,38px);border-left:1px solid var(--line)}
+#queue .stat:first-child{padding-left:0;border:none;color:var(--brand)}
+#queue .stat:last-child{padding-right:0}
+.queue-waiting small{color:inherit;font-weight:650}
+.queue-total{display:grid;grid-template-columns:auto 1fr;align-items:center;column-gap:8px}
+.queue-total strong{grid-row:2}
+.queue-total .badge{justify-self:end}
+.queue-total progress{position:static;grid-column:1/-1;margin:0;width:100%;height:6px}
+.queue-total:has(.warning) progress::-webkit-progress-value{background:var(--amber)}
+.queue-total:has(.warning) progress::-moz-progress-bar{background:var(--amber)}
+#capacity{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-block:24px}
+#capacityReason{text-align:right}
 .stat strong{font-size:27px;display:block;font-weight:600;font-variant-numeric:tabular-nums}
 .stat small{font-size:13px}
+.queue-total strong small{font-size:17px;font-weight:500}
+.queue-duration strong{font-size:clamp(19px,2.5vw,26px);line-height:42px}
 #alerts{display:grid;gap:8px;padding-top:17px;border-top:1px solid var(--line)}
 #alerts p{font-size:13px;line-height:1.7}
 #alerts b{color:var(--amber);font-weight:650;margin-right:8px}
@@ -97,6 +126,15 @@ dialog::backdrop{background:#18393666}
 dialog .actions{justify-content:flex-end}
 @media(max-width:850px){.bar{flex-wrap:wrap;padding-block:14px 0;gap:8px}.bar:not(:has(nav:not([hidden]))){padding-bottom:14px;min-height:64px}.brand span{display:none}nav{order:3;width:100%}nav button{height:46px}.columns{grid-template-columns:1fr}.panel:not(.access){padding:18px}.person{max-width:58%}.metric strong{font-size:30px}}
 @media(max-width:620px){.metrics{grid-template-columns:1fr}.metric{position:relative}.metric p{max-width:60%}canvas,progress{position:absolute;right:18px;top:35%;width:32%;margin:0}progress{top:48%}.metric strong{font-size:27px}#overview,.metrics,.columns{gap:12px}.access{padding:28px 22px}.person{font-size:12px;gap:7px}.brand{font-size:16px;gap:6px}.brand img{width:25px;height:25px}.person .quiet{padding:4px 9px}.pairbox{flex-direction:column}.pairbox img{width:172px}#console{padding-top:24px}input{font-size:16px}}
+@media(max-width:760px){
+  #queue{grid-template-columns:1fr 1fr;gap:14px 0}
+  #queue .stat:nth-child(odd){padding-left:0;border-left:none}
+  #queue .stat:nth-child(even){padding-right:0}
+  .queue-total{grid-column:1/-1;border-top:1px solid var(--line);padding-top:12px;grid-template-columns:1fr auto}
+  .queue-total strong{grid-area:1/2;font-size:22px}
+  .queue-total progress{margin-top:5px}
+  .queue-total .badge{justify-self:start}
+}
 @media(max-width:620px){
   .table table,.table tbody{display:block}
   .table thead{position:absolute;clip-path:inset(100%);width:1px;height:1px;overflow:hidden}

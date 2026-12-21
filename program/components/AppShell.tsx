@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
 import { createContext, Suspense, useEffect, useRef, useState } from "react";
 import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Bell, BookOpenText, ChartNoAxesCombined, ChevronDown, ClipboardCheck, FilePenLine, FolderOpen, Images, LayoutDashboard, LogOut, Menu, Search, Settings, ShoppingBag, UsersRound, X } from "lucide-react";
+import { Activity, Bell, BookOpenText, ChartNoAxesCombined, ChevronDown, ClipboardCheck, FilePenLine, FolderOpen, Images, LayoutDashboard, LogOut, Menu, Search, Settings, ShoppingBag, UsersRound, X } from "lucide-react";
+import { selfHosted } from "../lib/deployment-mode";
 import { clearNavigationScope, prepareNavigationScope, fetchClientOrganizations, fetchClientProjects, preferredOrganizationId, preferredProjectId, scopeChangeEvent } from "../lib/client-scope";
 import { deliveryPlan, type DeliveryFeature } from "../lib/delivery-entitlements";
 
@@ -46,6 +47,7 @@ const moduleLoaders: Record<string, () => Promise<unknown>> = {
   "/insights": () => import("./InsightsWorkspace"),
   "/members": () => import("./MemberManager"),
   "/settings": () => import("./SystemOperations"),
+  "/platform-ops": () => import("./PlatformOperations"),
 };
 
 const commonModules = ["/studio", "/analysis", "/workflow", "/space", "/insights"];
@@ -67,6 +69,7 @@ type Scope = { organizationId: string; projectId: string };
 type NavigationContext = { companyAdmin: boolean; project: Project | null; organizationId: string; organizationName: string; user: CurrentUser | null; routeScope: string };
 const emptyContext: NavigationContext = { companyAdmin: false, project: null, organizationId: "", organizationName: "", user: null, routeScope: "" };
 export const NavigationScope = createContext<Scope>({ organizationId: "", projectId: "" });
+export const PlatformOperationsAccess = createContext<"checking" | "denied" | "available">("checking");
 
 export function scopedNavigationHref(href: string, { organizationId, projectId }: Scope) {
   if (!organizationId) return href;
@@ -261,6 +264,7 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
     : { organizationId: requestedOrganization, projectId: requestedProject };
   const projectHref = scopedNavigationHref("/projects", scope);
   const currentPath = pathname(activePath);
+  const showOperations = selfHosted && context.companyAdmin && context.organizationId === scope.organizationId;
   // On high-latency HTTP, a cold module can need multiple waves of downloads.
   // Stagger common links after the first render. Never prefetch business APIs.
   useEffect(() => {
@@ -359,6 +363,7 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
         <div className="sidebar-footer">
           {navigationLink({ href: "/members", label: "成员与权限", icon: UsersRound })}
           {context.companyAdmin && navigationLink({ href: "/settings", label: "公司设置", icon: Settings })}
+          {showOperations && navigationLink({ href: "/platform-ops", label: "平台运维", icon: Activity })}
           <Link className="project-switcher" href={projectHref} title={projectName} aria-label={`切换企业空间，当前为${[organizationName, projectName].filter(Boolean).join(" · ")}`} onClick={() => setMenuOpen(false)}>
             <span className="project-logo" aria-hidden="true">{project ? projectName.slice(0, 1) : "—"}</span>
             <span className="project-copy"><small>{organizationName || "当前企业空间"}</small><strong>{projectName}</strong></span>
@@ -396,7 +401,9 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
         <main id="main" className="workspace" tabIndex={-1}>
           <NavigationScope.Provider value={scope}>
             <Suspense key={activePath} fallback={<div className="management-state" role="status">正在打开栏目…</div>}>
-              {children}
+              <PlatformOperationsAccess.Provider value={!user ? "checking" : showOperations ? "available" : "denied"}>
+                {children}
+              </PlatformOperationsAccess.Provider>
             </Suspense>
           </NavigationScope.Provider>
         </main>

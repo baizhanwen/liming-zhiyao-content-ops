@@ -12,6 +12,7 @@ function cpu() {
 }
 
 const count = n => Number.isSafeInteger(n) && n >= 0;
+const hostQueueLimit = 50; // Both admission triggers in 0049_analysis_queue_limits.sql.
 const percent = (used, total) => total ? Math.max(0, Math.min(100, Math.round(used * 100 / total))) : null;
 
 export function readSummary(directory) {
@@ -29,6 +30,18 @@ export function projectStatus(raw, now) {
   const keys = ["waiting", "running", "stopping", "stale", "failed"];
   const queue = recent && raw.database === true && keys.every(k => count(raw.queue?.[k]))
     ? Object.fromEntries(keys.map(k => [k, raw.queue[k]])) : null;
+  if (queue) {
+    // Older workbench versions only report the individual counts.
+    const { total, recovering, maxWaitSeconds } = raw.queue;
+    const classified = queue.waiting + queue.running + queue.stopping;
+    if (count(total) && total >= classified) {
+      queue.total = total;
+      queue.limit = hostQueueLimit;
+      queue.unclassified = total - classified;
+    }
+    if (count(recovering) && recovering <= queue.waiting) queue.recovering = recovering;
+    if (queue.waiting && count(maxWaitSeconds)) queue.maxWaitSeconds = maxWaitSeconds;
+  }
   const heartbeat = queue && count(raw.heartbeat) ? raw.heartbeat : null;
   const cap = recent && raw.capacity;
   const capacity = count(cap?.max) && cap.max <= 8 && count(cap.limit) && cap.limit > 0 && cap.limit <= cap.max &&
@@ -53,14 +66,11 @@ async function probe(port) {
   } catch { return false; }
 }
 
-export function createMonitor({ accounts, source, port, local }) {
-  let last = cpu(), latest, pending, stopped = false;
+// Both surfaces share the same aggregate projection. Only the operator service records events.
+export function createStatusSampler() {
+  let last = cpu();
   const history = [];
-  async function sample() {
-    const web = await probe(port());
-    if (stopped) return;
-    let raw;
-    try { raw = source(); } catch { /* missing or stale handoff */ }
+  return (raw, web) => {
     const now = Date.now();
     const summary = projectStatus(raw, now);
     const next = cpu();
@@ -73,13 +83,26 @@ export function createMonitor({ accounts, source, port, local }) {
       disk: !summary.disk ? "unknown" : summary.disk.used >= 90 || summary.disk.free < 1073741824 ? "warning" : "ok",
       memory: memory.used >= 90 ? "warning" : "ok",
       cpu: cpuUsage == null ? "unknown" : cpuUsage >= 90 ? "warning" : "ok",
-      queue: !summary.queue ? "unknown" : summary.queue.stale || summary.queue.failed ? "warning" : "ok",
+      queue: !summary.queue ? "unknown" : summary.queue.stale || summary.queue.failed ||
+        summary.queue.unclassified || summary.queue.total >= summary.queue.limit ? "warning" : "ok",
     };
-    for (const [label, state] of Object.entries(states)) accounts.record(label, state);
     history.push({ at: now, cpu: cpuUsage, memory: memory.used });
     if (history.length > 60) history.shift();
-    latest = { at: now, local, uptime: Math.floor(uptime()), cores: cpus().length, cpu: cpuUsage, memory, states,
+    return { at: now, uptime: Math.floor(uptime()), cores: cpus().length, cpu: cpuUsage, memory, states,
       ...summary, history: history.slice() };
+  };
+}
+
+export function createMonitor({ accounts, source, port, local }) {
+  const measure = createStatusSampler();
+  let latest, pending, stopped = false;
+  async function sample() {
+    const web = await probe(port());
+    if (stopped) return;
+    let raw;
+    try { raw = source(); } catch { /* missing or stale handoff */ }
+    latest = { ...measure(raw, web), local };
+    for (const [label, state] of Object.entries(latest.states)) accounts.record(label, state);
     return latest;
   }
   function refresh() {

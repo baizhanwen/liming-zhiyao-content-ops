@@ -59,6 +59,10 @@
     </div>
     <p class="error" id="message" role="alert"></p>
     <section id="overview">
+      <article class="panel queue-panel" aria-labelledby="queueTitle">
+        <div class="row"><h2 id="queueTitle">视频分析队列</h2><small id="queueStamp"></small></div>
+        <div id="queue"></div>
+      </article>
       <div class="metrics">
         <article class="panel metric"><h2>CPU 使用率</h2><strong id="cpu">—</strong><p id="cpuHint"></p><canvas id="cpuPlot" width="480" height="85" aria-label="CPU 使用率趋势"></canvas></article>
         <article class="panel metric"><h2>内存使用率</h2><strong id="memory">—</strong><p id="memHint"></p><canvas id="memPlot" width="480" height="85" aria-label="内存使用率趋势"></canvas></article>
@@ -66,8 +70,8 @@
       </div>
       <div class="columns">
         <article class="panel"><div class="row"><h2>服务状态</h2><small id="mode"></small></div><div id="services"></div></article>
-        <article class="panel"><div class="row"><h2>视频分析队列</h2><small>全平台</small></div>
-          <div id="queue"></div>
+        <article class="panel"><div class="row"><h2>并发与提醒</h2><small id="capacityReason"></small></div>
+          <div id="capacity"></div>
           <div id="alerts" aria-live="polite"></div>
         </article>
       </div>

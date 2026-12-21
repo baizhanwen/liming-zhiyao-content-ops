@@ -22,7 +22,7 @@ export const runtimeFiles = [
   "server/start.mjs", "server/manage.mjs", "server/import-worker.mjs", "server/installation.mjs",
   "server/migrations.mjs", "server/release.mjs", "server/sqlite.mjs", "server/media.mjs", "server/uploads.mjs",
   "server/liming-ops.service", "server/liming-ops.sh", "public/favicon.svg", "server/analysis-capacity.mjs",
-  ...["start.mjs", "account.mjs", "auth.mjs", "summary.mjs", "monitor.mjs", "index.html", "app.css", "app.js"]
+  ...["start.mjs", "account.mjs", "auth.mjs", "summary.mjs", "monitor.mjs", "entry.mjs", "index.html", "app.css", "app.js"]
     .map(name => "server/ops/" + name),
   "server/analyzer.py", "server/liming-analyzer.service", "server/liming.service",
   "services/analyzer/pyproject.toml", "services/analyzer/uv.lock", ...analyzerModules,

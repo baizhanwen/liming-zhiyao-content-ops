@@ -45,13 +45,13 @@ for (const enabled of [false, true]) test(`URL submission explicitly sends trans
   assert.equal(form.requests[0].body.transcriptReviewEnabled, enabled);
   assert.equal(typeof form.requests[0].body.transcriptReviewEnabled, "boolean");
   assert.equal(form.requests[0].body.title, "合成测试备注");
-  assert.deepEqual(form.reviewSelections, [false], "A new submission starts with correction candidates off");
+  assert.deepEqual(form.reviewSelections, [true], "The next link defaults to AI transcript editing");
   assert.deepEqual(form.resets, [true]);
   assert.deepEqual(form.submitting, ["link", null]);
 });
 
-test("rejected URL submission preserves the user's correction choice for retry", async () => {
-  const form = urlForm(true, false);
+for (const enabled of [false, true]) test(`rejected URL submission preserves transcriptReviewEnabled=${enabled} for retry`, async () => {
+  const form = urlForm(enabled, false);
   await form.submit();
   assert.deepEqual(form.reviewSelections, []);
   assert.deepEqual(form.resets, []);
