@@ -146,24 +146,25 @@ def test_actual_instructor_success_keeps_raw_completion_and_records_each_transpo
 
 @pytest.mark.parametrize("reviewed", [False, True])
 @pytest.mark.parametrize("fenced", [False, True])
-def test_actual_instructor_content_schema_failure_has_one_explicit_repair_and_no_hidden_retry(reviewed, fenced):
+def test_actual_instructor_content_schema_failure_has_two_explicit_repairs_and_no_hidden_retry(reviewed, fenced):
     task = "content_classification:" + MODULES[1]
     violation = "schema_fence" if fenced else "schema"
-    result, transport, ledger, cp = run_pipeline(reviewed=reviewed, plans={task: [violation, violation]})
-    assert transport.attempts[task] == 2
+    result, transport, ledger, cp = run_pipeline(reviewed=reviewed, plans={task: [violation, violation, violation]})
+    assert transport.attempts[task] == 3
     requests = [row["body"] for row in transport.requests if row["task"] == task]
     payloads = [next(json.JSONDecoder().raw_decode(message["content"])[0] for message in body["messages"]
                      if message["role"] == "user" and message["content"].startswith("{")) for body in requests]
     assert "response_repair" not in payloads[0]
-    repair = payloads[1].pop("response_repair")
-    assert repair["issues"] and all("private" not in issue and "https:" not in issue for issue in repair["issues"])
-    assert "u.t" in repair["instruction"]
-    assert payloads[0] == payloads[1]
+    for index in (1, 2):
+        repair = payloads[index].pop("response_repair")
+        assert repair["issues"] and all("private" not in issue and "https:" not in issue for issue in repair["issues"])
+        assert "u.t" in repair["instruction"]
+        assert payloads[0] == payloads[index]
     section = next(row for row in result.report["unified_report"]["sections"] if row["key"] == MODULES[1])
     assert section["diagnostics"]["failure_kind"] == "schema_invalid"
-    assert section["diagnostics"]["attempts"] == 2 and section["diagnostics"]["total_tokens"] == 60
-    assert len([row for row in ledger.events if row["task"] == task and row["status"] == "started"]) == 2
-    assert len([row for row in ledger.events if row["task"] == task and row["status"] == "failed"]) == 2
+    assert section["diagnostics"]["attempts"] == 3 and section["diagnostics"]["total_tokens"] == 90
+    assert len([row for row in ledger.events if row["task"] == task and row["status"] == "started"]) == 3
+    assert len([row for row in ledger.events if row["task"] == task and row["status"] == "failed"]) == 3
     assert all(row["totalTokens"] == 30 for row in ledger.events if row["task"] == task and row["status"] == "failed")
     if reviewed:
         assert cp[-1]["failed_modules"][MODULES[1]]["candidate"] == {"c": "invalid", "g": [], "u": [], "f": []}

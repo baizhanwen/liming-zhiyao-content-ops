@@ -17,7 +17,7 @@ test("employee work tasks persist with tenant, assignee, target, and deadline sc
 test("only administrators assign work and active employees with project access can receive it", async () => {
   const route = await readFile(new URL("../app/api/work-tasks/route.ts", import.meta.url), "utf8");
   assert.match(route, /access\.organizationRole !== "admin"/);
-  assert.match(route, /member\.role = 'member'/);
+  assert.match(route, /member\.role IN \('member', 'technician'\)/);
   assert.match(route, /TASK_PROJECT_ACCESS_REQUIRED/);
   assert.doesNotMatch(route, /ACTIVE_TASK_ALREADY_EXISTS/);
   assert.match(route, /work_task\.created/);

@@ -182,7 +182,7 @@ def test_no_remaining_findings_gets_one_repair_with_exact_sdk_location_count_and
 def test_invalid_tail_reference_cannot_disappear_when_an_oversized_item_is_dropped(field, mode):
     transport = ReferenceTransport(field, mode, repeat=True)
     result, _ledger, checkpoints = run_transport(transport)
-    assert transport.attempts[TASK] == 2
+    assert transport.attempts[TASK] == 3
     assert section(result)["status"] == "failed"
     assert MODULE not in checkpoints[-1]["modules"]
     candidate = checkpoints[-1]["failed_modules"][MODULE]["candidate"]
@@ -193,17 +193,17 @@ def test_invalid_tail_reference_cannot_disappear_when_an_oversized_item_is_dropp
 def test_bad_event_shape_is_not_hidden_by_overflow_and_polluted_omitted_text_is_not_published():
     transport = ReferenceTransport("g", "bad_kind", repeat=True)
     result, _ledger, _cp = run_transport(transport)
-    assert section(result)["status"] == "failed" and transport.attempts[TASK] == 2
+    assert section(result)["status"] == "failed" and transport.attempts[TASK] == 3
     polluted = ReferenceTransport("g", "polluted_text")
     result, _ledger, _cp = run_transport(polluted)
     assert section(result)["status"] == "completed"
     assert "PRIVATE_UNPROVEN_FACT_9999" not in json.dumps(result.report)
 
 
-def test_when_every_finding_overflows_it_stays_failed_after_two_calls_and_preserves_other_modules():
+def test_when_every_finding_overflows_it_stays_failed_after_three_calls_and_preserves_other_modules():
     transport = ReferenceTransport("f", "all_findings", repeat=True)
     result, _ledger, checkpoints = run_transport(transport)
-    assert section(result)["status"] == "failed" and transport.attempts[TASK] == 2
+    assert section(result)["status"] == "failed" and transport.attempts[TASK] == 3
     assert section(result, MODULES[0])["status"] == section(result, "visual")["status"] == "completed"
     assert section(result, "synthesis")["status"] == "completed"
     saved = checkpoints[-1]["failed_modules"][MODULE]

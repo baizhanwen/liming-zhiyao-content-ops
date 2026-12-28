@@ -2,6 +2,7 @@ import { readEffectiveModelRuntime } from "../../../lib/model-settings";
 import { z } from "zod";
 import { ensureUser, getD1, getOrganizationAccess } from "../../../db/runtime";
 import { apiError, errorResponse } from "../../../lib/api-response";
+import { canAccessCompanySettings } from "../../../lib/authorization";
 import { getOrganizationCapacity, readOrganizationUsage } from "../../../lib/operations";
 import { hasLocalPassword } from "../../../lib/local-auth";
 import { readRequestIdentity } from "../../../lib/request-auth";
@@ -21,7 +22,7 @@ export async function GET(request: Request) {
   try {
     const access = await getOrganizationAccess(identity.authSubject, organizationId);
     if (!access) return apiError("ACCESS_DENIED", "无权访问该公司的运行数据。", 403);
-    if (access.organizationRole !== "admin") return apiError("ADMIN_REQUIRED", "只有公司管理员可以查看本公司用量、配额和审计记录。", 403);
+    if (!canAccessCompanySettings(access.organizationRole)) return apiError("ADMIN_REQUIRED", "只有公司管理员或技术人员可以查看本公司用量、配额和审计记录。", 403);
     const user = await ensureUser(identity);
     const db = getD1();
     const now = new Date();

@@ -18,23 +18,23 @@ const services = [
 type Overview = {
   sampleAt: number | null;
   heartbeat: number | null;
-  cores: number;
+  cores: number | null;
   cpu: number | null;
-  uptime: number;
-  memory: { total: number; free: number; used: number };
+  uptime: number | null;
+  memory: { total: number; free: number; used: number } | null;
   disk: { total: number; free: number; used: number } | null;
   queue: {
     waiting: number; running: number; stopping: number; recovering: number; unclassified: number;
-    total: number; limit: number; failed: number; stale: number; maxWaitSeconds?: number;
+    total: number; limit: number; failed: number; stale: number; maxWaitSeconds?: number | null;
   } | null;
   capacity: { limit: number; max: number; reason: keyof typeof capacityReasons } | null;
   states: Record<typeof services[number][0] | "memory" | "disk" | "cpu" | "queue", keyof typeof stateLabels>;
-  history: { cpu: number | null; memory: number }[];
+  history: { cpu: number | null; memory: number | null }[];
 };
 
 const clock = (value: number) => new Date(value).toLocaleTimeString("zh-CN", { hour12: false });
 const size = (bytes: number) => (bytes / 1024 ** 3).toFixed(1) + " GiB";
-function duration(seconds?: number) {
+function duration(seconds?: number | null) {
   if (seconds == null) return "—";
   if (seconds < 60) return seconds + "秒";
   if (seconds < 3600) return Math.floor(seconds / 60) + "分" + seconds % 60 + "秒";
@@ -68,9 +68,9 @@ function Queue({ queue }: { queue: Overview["queue"] }) {
 function Resources({ data }: { data: Overview }) {
   const { memory, cpu, disk, history, states } = data;
   const metrics = [
-    ["cpu", "CPU 使用率", Cpu, cpu, data.cores + " 核 · 已运行 " + Math.floor(data.uptime / 3600) + " 小时"],
-    ["memory", "内存使用率", MemoryStick, memory.used, "已用 " + size(memory.total - memory.free) + " / " + size(memory.total)],
-    ["disk", "媒体盘使用率", HardDrive, disk?.used, disk ? "可用 " + size(disk.free) + " / " + size(disk.total) : "暂时无法读取"],
+    ["cpu", "CPU 使用率", Cpu, cpu, data.cores != null && data.uptime != null ? data.cores + " 核 · 已运行 " + Math.floor(data.uptime / 3600) + " 小时" : "仅服务器运行环境采集"],
+    ["memory", "内存使用率", MemoryStick, memory?.used ?? null, memory ? "已用 " + size(memory.total - memory.free) + " / " + size(memory.total) : "仅服务器运行环境采集"],
+    ["disk", "媒体盘使用率", HardDrive, disk?.used ?? null, disk ? "可用 " + size(disk.free) + " / " + size(disk.total) : "仅服务器运行环境采集"],
   ] as const;
   return (
     <div className="po-resources">
@@ -154,7 +154,7 @@ function Dashboard({ organizationId }: { organizationId: string }) {
         if (!active || request !== controller) return;
         if (res.status === 401 || res.status === 403) {
           setData(null);
-          setError(res.status === 401 ? "登录已过期，请重新登录。" : "仅公司管理员可查看平台运维。");
+          setError(res.status === 401 ? "登录已过期，请重新登录。" : "仅技术人员可查看平台运维。");
           if (res.status === 401) window.location.replace("/login?returnTo=" + encodeURIComponent(location.pathname + location.search));
           return;
         }
@@ -205,7 +205,7 @@ function OperationsPanel() {
   const access = useContext(PlatformOperationsAccess);
   const { organizationId } = useContext(NavigationScope);
   if (access === "checking") return <div className="management-state" role="status">正在确认权限…</div>;
-  if (access === "denied") return <div role="alert" className="management-state">仅公司管理员可查看平台运维。</div>;
+  if (access === "denied") return <div role="alert" className="management-state">仅技术人员可查看平台运维。</div>;
   return <Dashboard key={organizationId} organizationId={organizationId} />;
 }
 

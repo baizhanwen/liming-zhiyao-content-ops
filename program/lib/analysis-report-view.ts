@@ -11,9 +11,9 @@ export const reportModuleNames: Record<UnifiedModuleKey, string> = {
 };
 export const reportFailureNames: Record<string, string> = {
   length: "模型输出没有完整返回", overloaded: "模型服务暂时繁忙", timeout: "模型响应超时",
-  provider_error: "模型调用未完成", schema_invalid: "返回内容没有通过格式检查",
+  provider_error: "模型调用未完成", schema_invalid: "暂未完整生成，可点击补全",
   evidence_invalid: "部分结论缺少有效来源", input_budget: "材料超出了本模块的处理范围",
-  canonical_failed: "需要先完成口播校正", classification_request_failed: "模型未返回有效结果",
+  canonical_failed: "需要先完成口播校正", classification_request_failed: "暂未生成有效结果，可点击补全",
   required_evidence_not_acquired: "缺少分析所需的材料", no_video_track: "音频素材不适用画面分析",
   upstream_module_failed: "需要先完成前面的分析部分",
   not_requested: "本次没有重试这一部分",
@@ -232,7 +232,7 @@ const dimensionModules = new Map(contentTaxonomy.dimensions.map(row => [row.id, 
 const contentTaxonomyModule = (id: string) => dimensionModules.get(id);
 
 export function unifiedReportMarkdown(title: string, view: AnalysisReportView, currentManuscript?: readonly string[]) {
-  const status = view.invalid ? "报告尚未通过格式检查。" : view.legacy ? "历史分析报告。" : view.complete ? view.reviews.length ? `分析已完成，${view.reviews.length} 处口播待核对。待核对原文已标记，未用于分析结论。` : "分析已完成。" : view.unified?.version === "unified-report.v2" ? "部分结果可用，请结合各部分提示核对。" : "部分内容尚未完成，请结合各部分提示核对。";
+  const status = view.invalid ? "报告暂未完整生成，可先查看原稿或补全未完成部分。" : view.legacy ? "历史分析报告。" : view.complete ? view.reviews.length ? `分析已完成，${view.reviews.length} 处口播待核对。待核对原文已标记，未用于分析结论。` : "分析已完成。" : view.unified?.version === "unified-report.v2" ? "部分结果可用，请结合各部分提示核对。" : "部分内容尚未完成，请结合各部分提示核对。";
   const lines = [`# ${title}`, "", status, "", view.summary, ""];
   if (view.scriptStatus === "original") lines.push("口播采用方式：原始转写。未启用自动校对或生成纠错候选。", "");
   if (currentManuscript?.length) lines.push("## 完整口播稿", "", "此处采用当前口播稿。下文分析与依据对应所选报告版本。", "",

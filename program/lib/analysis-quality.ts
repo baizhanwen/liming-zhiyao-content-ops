@@ -73,7 +73,7 @@ export function analysisCompletionMessage(schemaVersion: unknown, report: unknow
   const review = quality.reviewSegmentCount ? `${quality.reviewSegmentCount}句口播待核对` : "";
   if (quality.accepted) return review ? `分析完成，${review}。` : quality.manuscriptStatus === "original" ? "分析完成，使用原始转写（未自动校对）。" : "分析完成。";
   const names = { text_topic_structure_audience: "选题、结构与人群", text_expression_value: "文案、价值与行动", visual: "画面与镜头", synthesis: "综合判断与建议" };
-  const reasons: Record<string, string> = { length: "输出被截断", overloaded: "模型服务繁忙", timeout: "响应超时", provider_error: "调用未完成", schema_invalid: "返回格式不符合约定", evidence_invalid: "结论依据不足", input_budget: "材料超出处理范围", canonical_failed: "口播校正未通过核对", not_requested: "本次未重试", upstream_module_failed: "上游内容未完成" };
+  const reasons: Record<string, string> = { length: "输出被截断", overloaded: "模型服务繁忙", timeout: "响应超时", provider_error: "调用未完成", schema_invalid: "暂未完整生成", evidence_invalid: "结论依据不足", input_budget: "材料超出处理范围", canonical_failed: "口播校正未通过核对", not_requested: "本次未重试", upstream_module_failed: "上游内容未完成" };
   const validationCause = (issues: string[]) => issues.flatMap(issue => {
     const [code, dimensionId] = issue.split(":");
     const dimension = dimensionId && getDimensionLabel(dimensionId) !== dimensionId ? `“${getDimensionLabel(dimensionId)}”` : "该项分类";

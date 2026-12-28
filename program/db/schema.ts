@@ -58,7 +58,7 @@ export const organizationSettings = sqliteTable("organization_settings", {
 
 export const organizationMembers = sqliteTable("organization_members", {
   id: id(), organizationId: text("organization_id").notNull().references(() => organizations.id), userId: text("user_id").notNull().references(() => users.id),
-  role: text("role", { enum: ["admin", "member"] }).notNull(), status: text("status", { enum: ["active", "suspended", "removed"] }).notNull().default("active"),
+  role: text("role", { enum: ["admin", "technician", "member"] }).notNull(), status: text("status", { enum: ["active", "suspended", "removed"] }).notNull().default("active"),
   createdBy: text("created_by").notNull(), updatedBy: text("updated_by").notNull(), ...timestamps,
 }, (table) => [uniqueIndex("idx_organization_members_org_user").on(table.organizationId, table.userId), index("idx_organization_members_org_status").on(table.organizationId, table.status)]);
 
@@ -76,7 +76,7 @@ export const projectMembers = sqliteTable("project_members", {
 
 export const invitations = sqliteTable("invitations", {
   id: id(), organizationId: text("organization_id").notNull().references(() => organizations.id), projectId: text("project_id").references(() => projects.id), email: text("email").notNull(),
-  organizationRole: text("organization_role", { enum: ["admin", "member"] }).notNull(), projectRole: text("project_role", { enum: ["member"] }),
+  organizationRole: text("organization_role", { enum: ["admin", "technician", "member"] }).notNull(), projectRole: text("project_role", { enum: ["member"] }),
   tokenHash: text("token_hash").notNull(), status: text("status", { enum: ["pending", "accepted", "declined", "revoked", "expired"] }).notNull().default("pending"), expiresAt: text("expires_at").notNull(),
   acceptedAt: text("accepted_at"), createdBy: text("created_by").notNull(), updatedBy: text("updated_by").notNull(), ...timestamps,
 }, (table) => [uniqueIndex("idx_invitations_token_hash").on(table.tokenHash), index("idx_invitations_org_status").on(table.organizationId, table.status)]);

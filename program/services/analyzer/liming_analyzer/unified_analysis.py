@@ -18,6 +18,7 @@ from .visual_sampling import job_visual_sampling_level
 
 PIPELINE_VERSION = "unified-analysis.v1"
 PROMPT_VERSION = "video-analysis.v11-unified-v1"
+MAX_CONTENT_MODULE_ATTEMPTS = 3
 MODULE_TITLES = {
     "text_topic_structure_audience": "选题、结构与人群",
     "text_expression_value": "文案、价值与行动",
@@ -423,7 +424,7 @@ def analyze_unified(analyzer: Any, job: Any, media: Any, transcript: Any, visual
             if task.startswith("content_classification:"):
                 with lock:
                     used = paid_calls.get(task, 0)
-                    if used >= 2:
+                    if used >= MAX_CONTENT_MODULE_ATTEMPTS:
                         raise UnifiedRequestError({**diagnostics.get(task, _empty_diagnostics()),
                                                    "failure_kind": "schema_invalid"})
                     paid_calls[task] = used + 1
@@ -476,8 +477,9 @@ def analyze_unified(analyzer: Any, job: Any, media: Any, transcript: Any, visual
                 if task.startswith("content_classification:"):
                     request_payload = _content_length_recovery_payload(payload, requested)
                     continue
-            raise UnifiedRequestError(aggregate, safe_candidate=_safe_schema_candidate(error, detail),
-                                      safe_validation_issues=_schema_validation_issues(error)) from error
+            raise UnifiedRequestError(aggregate, safe_candidate=_safe_schema_candidate(
+                error, detail, allow_markdown=True, expected_tool_name=response_model.__name__,
+            ), safe_validation_issues=_schema_validation_issues(error)) from error
         raise RuntimeError("bounded request did not produce a result")
 
     # Establish a resumable source signature before a paid request, including a

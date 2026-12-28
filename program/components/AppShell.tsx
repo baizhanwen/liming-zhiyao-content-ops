@@ -5,7 +5,7 @@ import { createContext, Suspense, useEffect, useRef, useState } from "react";
 import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Activity, Bell, BookOpenText, ChartNoAxesCombined, ChevronDown, ClipboardCheck, FilePenLine, FolderOpen, Images, LayoutDashboard, LogOut, Menu, Search, Settings, ShoppingBag, UsersRound, X } from "lucide-react";
-import { selfHosted } from "../lib/deployment-mode";
+import { canAccessCompanySettings, canViewPlatformOperations } from "../lib/authorization";
 import { clearNavigationScope, prepareNavigationScope, fetchClientOrganizations, fetchClientProjects, preferredOrganizationId, preferredProjectId, scopeChangeEvent } from "../lib/client-scope";
 import { deliveryPlan, type DeliveryFeature } from "../lib/delivery-entitlements";
 
@@ -66,8 +66,8 @@ type Project = { id: string; name: string; status: string };
 type CurrentUser = { id: string; email: string; displayName: string };
 
 type Scope = { organizationId: string; projectId: string };
-type NavigationContext = { companyAdmin: boolean; project: Project | null; organizationId: string; organizationName: string; user: CurrentUser | null; routeScope: string };
-const emptyContext: NavigationContext = { companyAdmin: false, project: null, organizationId: "", organizationName: "", user: null, routeScope: "" };
+type NavigationContext = { companyAdmin: boolean; isTechnician: boolean; canAccessSettings: boolean; project: Project | null; organizationId: string; organizationName: string; user: CurrentUser | null; routeScope: string };
+const emptyContext: NavigationContext = { companyAdmin: false, isTechnician: false, canAccessSettings: false, project: null, organizationId: "", organizationName: "", user: null, routeScope: "" };
 export const NavigationScope = createContext<Scope>({ organizationId: "", projectId: "" });
 export const PlatformOperationsAccess = createContext<"checking" | "denied" | "available">("checking");
 
@@ -155,8 +155,11 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
       const body = await organizationResponse.json() as { organizations: Organization[]; currentUser: CurrentUser };
       const nextOrganizationId = preferredOrganizationId(body.organizations, requestedOrganizationId);
       const nextOrganizationName = body.organizations.find((item) => item.id === nextOrganizationId)?.name ?? "";
-      const companyAdmin = body.organizations.find(item => item.id === nextOrganizationId)?.role === "admin";
-      const nextContext = { companyAdmin, user: body.currentUser, organizationId: nextOrganizationId, organizationName: nextOrganizationName, routeScope };
+      const memberRole = body.organizations.find(item => item.id === nextOrganizationId)?.role ?? "";
+      const companyAdmin = memberRole === "admin";
+      const isTechnician = canViewPlatformOperations(memberRole);
+      const canAccessSettings = canAccessCompanySettings(memberRole);
+      const nextContext = { companyAdmin, isTechnician, canAccessSettings, user: body.currentUser, organizationId: nextOrganizationId, organizationName: nextOrganizationName, routeScope };
       if (!active || version !== requestVersion) return;
       expectedOrganization = nextOrganizationId;
       const keepProject = lastContext.user?.id === body.currentUser.id && lastContext.organizationId === nextOrganizationId;
@@ -264,7 +267,7 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
     : { organizationId: requestedOrganization, projectId: requestedProject };
   const projectHref = scopedNavigationHref("/projects", scope);
   const currentPath = pathname(activePath);
-  const showOperations = selfHosted && context.companyAdmin && context.organizationId === scope.organizationId;
+  const showOperations = context.isTechnician && context.organizationId === scope.organizationId;
   // On high-latency HTTP, a cold module can need multiple waves of downloads.
   // Stagger common links after the first render. Never prefetch business APIs.
   useEffect(() => {
@@ -361,8 +364,8 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
           ))}
         </nav>
         <div className="sidebar-footer">
-          {navigationLink({ href: "/members", label: "成员与权限", icon: UsersRound })}
-          {context.companyAdmin && navigationLink({ href: "/settings", label: "公司设置", icon: Settings })}
+          {context.companyAdmin && navigationLink({ href: "/members", label: "成员与权限", icon: UsersRound })}
+          {context.canAccessSettings && navigationLink({ href: "/settings", label: "公司设置", icon: Settings })}
           {showOperations && navigationLink({ href: "/platform-ops", label: "平台运维", icon: Activity })}
           <Link className="project-switcher" href={projectHref} title={projectName} aria-label={`切换企业空间，当前为${[organizationName, projectName].filter(Boolean).join(" · ")}`} onClick={() => setMenuOpen(false)}>
             <span className="project-logo" aria-hidden="true">{project ? projectName.slice(0, 1) : "—"}</span>
@@ -381,7 +384,7 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
             <Search className="top-icon" aria-hidden="true" /><span>搜索工作台</span><kbd ref={shortcut}>⌘ K</kbd>
           </Link>
           <div className="top-actions">
-            {context.companyAdmin && <Link className="icon-button notification" href={scopedNavigationHref("/settings#alerts", scope)} aria-label="查看公司提醒" title="公司提醒"><Bell className="top-icon" aria-hidden="true" /></Link>}
+            {context.canAccessSettings && <Link className="icon-button notification" href={scopedNavigationHref("/settings#alerts", scope)} aria-label="查看公司提醒" title="公司提醒"><Bell className="top-icon" aria-hidden="true" /></Link>}
             <details className="shell-account" ref={account} onBlur={(event) => {
               if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
             }}>
@@ -391,7 +394,7 @@ export function AppShell({ children, activePath }: { children: ReactNode; active
                 <ChevronDown className="shell-account-chevron" aria-hidden="true" />
               </summary>
               <div className="shell-account-menu">
-                {context.companyAdmin && <Link href={scopedNavigationHref("/settings", scope)} aria-label={user ? `打开${user.displayName}的设置` : "打开成员设置"} onClick={() => { if (account.current) account.current.open = false; }}><Settings aria-hidden="true" />公司设置</Link>}
+                {context.canAccessSettings && <Link href={scopedNavigationHref("/settings", scope)} aria-label={user ? `打开${user.displayName}的设置` : "打开成员设置"} onClick={() => { if (account.current) account.current.open = false; }}><Settings aria-hidden="true" />公司设置</Link>}
                 <button className="signout-button" type="button" aria-label="退出当前账号" disabled={signingOut} onClick={signOut}><LogOut aria-hidden="true" />{signingOut ? "正在退出…" : "退出登录"}</button>
                 {signOutError && <p className="inline-alert" role="alert">{signOutError}</p>}
               </div>

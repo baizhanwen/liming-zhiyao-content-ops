@@ -89,16 +89,24 @@ def test_at_cap_length_regenerates_complete_json_once_without_raising_the_cap(re
 
 
 @pytest.mark.parametrize("reviewed", [False, True])
-@pytest.mark.parametrize("failures", [["length", "length"], ["length", "schema"], ["schema", "length"]])
-def test_length_and_schema_repair_share_two_paid_calls_without_accepting_partial_json(reviewed, failures):
+@pytest.mark.parametrize("failures,expected_calls,expected_status", [
+    (["length", "length"], 2, "failed"),
+    (["length", "schema"], 3, "completed"),
+    (["length", "schema", "schema"], 3, "failed"),
+    (["schema", "length", "schema"], 2, "failed"),
+])
+def test_length_and_schema_repair_share_three_paid_calls_without_accepting_partial_json(
+    reviewed, failures, expected_calls, expected_status,
+):
     task = "content_classification:" + MODULES[1]
     result, sdk, ledger, _ = run(reviewed=reviewed, failures={task: failures})
     calls = [row for row in sdk.calls if row["task"] == task]
-    assert len(calls) == 2
-    assert section(result)["status"] == "failed"
-    assert section(result)["findings"] == []
-    assert section(result)["diagnostics"]["attempts"] == 2
-    assert sum(row["status"] == "started" and row["task"] == task for row in ledger.events) == 2
+    assert len(calls) == expected_calls
+    assert section(result)["status"] == expected_status
+    if expected_status == "failed":
+        assert section(result)["findings"] == []
+    assert section(result)["diagnostics"]["attempts"] == expected_calls
+    assert sum(row["status"] == "started" and row["task"] == task for row in ledger.events) == expected_calls
 
 
 class PriorAwareSdk(OfflineSdk):

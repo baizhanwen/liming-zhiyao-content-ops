@@ -127,7 +127,7 @@ export async function GET(request: Request) {
       readWorkTaskSummary(organizationId, access.userId, isAdmin, nowIso),
       db.prepare(`SELECT u.id,COALESCE(NULLIF(u.display_name,''),u.email) AS name
         FROM organization_members member INNER JOIN users u ON u.id=member.user_id
-        WHERE member.organization_id=? AND member.role='member' AND member.status='active' AND u.status='active' AND ?=1
+        WHERE member.organization_id=? AND member.role IN ('member', 'technician') AND member.status='active' AND u.status='active' AND ?=1
         ORDER BY name ASC,u.id ASC`).bind(organizationId, isAdmin ? 1 : 0).all(),
       // Two 30-day periods let the chart switch ranges and compare complete calendar windows.
       db.prepare(`WITH RECURSIVE bounds(last_day) AS (SELECT date(?, '+8 hours')),

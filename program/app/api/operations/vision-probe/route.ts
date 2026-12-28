@@ -2,6 +2,7 @@ import { probeSavedModelConfiguration, readEffectiveModelRuntime } from "../../.
 import { z } from "zod";
 import { ensureUser, getD1, getOrganizationAccess } from "../../../../db/runtime";
 import { apiError, errorResponse } from "../../../../lib/api-response";
+import { canManageModelSettings } from "../../../../lib/authorization";
 import { isMiniMaxFlashVisionConfiguration, isMiniMaxTokenPlanKey, probeMiniMaxTokenPlanVision, visionConfigurationFingerprint, type VisionProbeMetadata } from "../../../../lib/minimax-vision";
 import { readRequestIdentity } from "../../../../lib/request-auth";
 
@@ -15,7 +16,7 @@ export async function POST(request: Request) {
     if (!parsed.success) return apiError("INVALID_SCOPE", "缺少有效的公司范围。", 400);
     const { organizationId } = parsed.data;
     const access = await getOrganizationAccess(identity.authSubject, organizationId);
-    if (!access || access.organizationRole !== "admin") return apiError("ADMIN_REQUIRED", "只有公司管理员可以发起付费图片预检。", 403);
+    if (!access || !canManageModelSettings(access.organizationRole)) return apiError("ADMIN_REQUIRED", "只有公司管理员或技术人员可以发起付费图片预检。", 403);
     const user = await ensureUser(identity);
     const db = getD1();
     const latest = await db.prepare("SELECT created_at FROM audit_logs WHERE organization_id = ? AND action = 'model.vision_probe' AND target_id = 'visualUnderstanding' ORDER BY created_at DESC LIMIT 1").bind(organizationId).first<{ created_at: string }>();

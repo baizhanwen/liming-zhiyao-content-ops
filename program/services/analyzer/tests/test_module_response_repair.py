@@ -30,16 +30,30 @@ def test_schema_failure_gets_one_field_specific_repair_and_keeps_other_modules_o
 
 
 @pytest.mark.parametrize("reviewed", [False, True])
-@pytest.mark.parametrize("failures", [["schema", "schema", "schema"], ["length", "schema", "schema"]])
-def test_length_and_schema_repairs_share_the_same_two_paid_request_limit(reviewed, failures):
+@pytest.mark.parametrize("failures", [["schema", "schema"], ["length", "schema"]])
+def test_second_silent_repair_and_post_length_repair_recover_within_three_attempts(reviewed, failures):
     task = "content_classification:" + MODULES[0]
     sdk = ReviewedSdk()
     sdk.failures = {task: failures}
     result, sdk, ledger, *_rest = run_reviewed(sdk) if reviewed else run_unified(sdk=sdk)
-    assert sum(row["task"] == task for row in sdk.calls) == 2
-    assert sum(row["task"] == task and row["status"] == "started" for row in ledger.events) == 2
+    assert sum(row["task"] == task for row in sdk.calls) == 3
+    assert sum(row["task"] == task and row["status"] == "started" for row in ledger.events) == 3
+    assert result.report["unified_report"]["status"] == "complete"
+    assert module_section(result, MODULES[0])["status"] == "completed"
+    assert module_section(result, MODULES[0])["diagnostics"]["attempts"] == 3
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+@pytest.mark.parametrize("failures", [["schema", "schema", "schema"], ["length", "schema", "schema"]])
+def test_length_and_schema_repairs_share_the_same_three_paid_request_limit(reviewed, failures):
+    task = "content_classification:" + MODULES[0]
+    sdk = ReviewedSdk()
+    sdk.failures = {task: failures}
+    result, sdk, ledger, *_rest = run_reviewed(sdk) if reviewed else run_unified(sdk=sdk)
+    assert sum(row["task"] == task for row in sdk.calls) == 3
+    assert sum(row["task"] == task and row["status"] == "started" for row in ledger.events) == 3
     assert module_section(result, MODULES[0])["status"] == "failed"
-    assert module_section(result, MODULES[0])["diagnostics"]["attempts"] == 2
+    assert module_section(result, MODULES[0])["diagnostics"]["attempts"] == 3
 
 
 @pytest.mark.parametrize("reviewed", [False, True])
@@ -101,7 +115,7 @@ def test_targeted_repair_refreshes_synthesis_when_new_active_topic_classificatio
             return response, completion
 
     first_sdk = TopicAwareSdk()
-    first_sdk.failures = {task: ["schema", "schema"]}
+    first_sdk.failures = {task: ["schema", "schema", "schema"]}
     first, _sdk, _ledger, checkpoints = run_reviewed(first_sdk)
     previous = checkpoints[-1]
     assert module_section(first, MODULES[0])["status"] == "failed"

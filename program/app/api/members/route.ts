@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { ensureUser, getD1, getOrganizationAccess, hashInvitationToken } from "../../../db/runtime";
 import { apiError, errorResponse } from "../../../lib/api-response";
+import { isAssignableOrganizationRole, organizationRoles, type OrganizationRole } from "../../../lib/authorization";
 import { readRequestIdentity } from "../../../lib/request-auth";
 import { checkOrganizationQuota } from "../../../lib/operations";
 
@@ -17,7 +18,7 @@ export async function GET(request: Request) {
     const [members, invitations, projectMemberships] = await Promise.all([
       db.prepare(`SELECT u.id, u.email, u.display_name, om.role, om.status, om.created_at FROM organization_members om INNER JOIN users u ON u.id = om.user_id WHERE om.organization_id = ? AND om.status != 'removed' ORDER BY om.created_at ASC`).bind(organizationId).all(),
       db.prepare(`SELECT i.id, i.email, i.organization_role, i.project_id, i.status, i.expires_at, i.created_at, p.name AS project_name FROM invitations i LEFT JOIN projects p ON p.id = i.project_id AND p.organization_id = i.organization_id WHERE i.organization_id = ? AND i.status = 'pending' AND julianday(i.expires_at) > julianday('now') ORDER BY i.created_at DESC`).bind(organizationId).all(),
-      db.prepare(`SELECT pm.user_id AS member_id, pm.project_id FROM project_members pm INNER JOIN projects p ON p.id = pm.project_id AND p.organization_id = pm.organization_id INNER JOIN organization_members om ON om.organization_id = pm.organization_id AND om.user_id = pm.user_id AND om.role = 'member' AND om.status = 'active' WHERE pm.organization_id = ? AND pm.status = 'active' AND p.deleted_at IS NULL AND p.status != 'archived' ORDER BY p.created_at ASC, pm.created_at ASC`).bind(organizationId).all(),
+      db.prepare(`SELECT pm.user_id AS member_id, pm.project_id FROM project_members pm INNER JOIN projects p ON p.id = pm.project_id AND p.organization_id = pm.organization_id INNER JOIN organization_members om ON om.organization_id = pm.organization_id AND om.user_id = pm.user_id AND om.role IN ('member', 'technician') AND om.status = 'active' WHERE pm.organization_id = ? AND pm.status = 'active' AND p.deleted_at IS NULL AND p.status != 'archived' ORDER BY p.created_at ASC, pm.created_at ASC`).bind(organizationId).all(),
     ]);
     return Response.json({ members: members.results, invitations: invitations.results, projectMemberships: projectMemberships.results, organizationRole: access.organizationRole, currentUserId: access.userId });
   } catch (error) { return errorResponse(error); }
@@ -50,7 +51,7 @@ export async function PATCH(request: Request) {
         db.prepare("SELECT role, status FROM project_members WHERE organization_id = ? AND project_id = ? AND user_id = ?").bind(organizationId, projectId, memberId).first<{ role: string; status: string }>(),
       ]);
       if (!target) return apiError("MEMBER_NOT_ACTIVE", "只能给当前公司的有效成员分配项目。", 409);
-      if (target.role !== "member") return apiError("EMPLOYEE_REQUIRED", "公司管理员默认可访问全部企业空间，无需重复分配。", 409);
+      if (!isAssignableOrganizationRole(target.role)) return apiError("EMPLOYEE_REQUIRED", "公司管理员默认可访问全部企业空间，无需重复分配。", 409);
       if (!project) return apiError("PROJECT_NOT_FOUND", "企业空间不存在、已归档或已删除。", 404);
       if (action === "remove") {
         if (!previous || previous.status !== "active") return apiError("PROJECT_MEMBERSHIP_NOT_ACTIVE", "该成员当前没有这个项目的权限。", 409);
@@ -67,7 +68,7 @@ export async function PATCH(request: Request) {
       return Response.json({ projectMembership: { member_id: memberId, project_id: projectId, status: "active" } });
     }
     const memberId = payload.memberId?.trim() ?? "";
-    if (!memberId || !["admin", "member"].includes(payload.role ?? "") || !["active", "suspended", "removed"].includes(payload.status ?? "")) return apiError("INVALID_MEMBER_UPDATE", "成员角色或状态无效。公司成员身份只能是管理员或员工。", 400);
+    if (!memberId || !organizationRoles.includes((payload.role ?? "") as OrganizationRole) || !["active", "suspended", "removed"].includes(payload.status ?? "")) return apiError("INVALID_MEMBER_UPDATE", "成员角色或状态无效。公司成员身份只能是管理员、技术人员或员工。", 400);
     const target = await db.prepare("SELECT role, status FROM organization_members WHERE organization_id = ? AND user_id = ? AND status != 'removed'").bind(organizationId, memberId).first<{ role: string; status: string }>();
     if (!target) return apiError("MEMBER_NOT_FOUND", "成员不存在。", 404);
     if (target.role !== "admin" && payload.role === "admin") return apiError("ADMIN_ROLE_NOT_TRANSFERABLE", "公司管理员身份不可转让；后续成员只能是公司员工。", 409);
@@ -92,7 +93,8 @@ export async function POST(request: Request) {
     const email = payload.email?.trim().toLowerCase() ?? "";
     if (!organizationId) return apiError("ORGANIZATION_REQUIRED", "缺少公司范围。", 400);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return apiError("INVALID_EMAIL", "请输入有效邮箱地址。", 400);
-    if (payload.organizationRole !== "member") return apiError("INVALID_ORGANIZATION_ROLE", "公司管理员只能在首次开通时创建；后续邀请只能添加公司员工。", 400);
+    const organizationRole = payload.organizationRole?.trim() ?? "";
+    if (!isAssignableOrganizationRole(organizationRole)) return apiError("INVALID_ORGANIZATION_ROLE", "公司管理员只能在首次开通时创建；后续邀请只能添加公司员工或技术人员。", 400);
     const projectId = payload.projectId?.trim() || null;
     const projectRole = projectId ? "member" : null;
     const access = await getOrganizationAccess(identity.authSubject, organizationId);
@@ -104,9 +106,11 @@ export async function POST(request: Request) {
     ]);
     if (existingMember) return apiError("MEMBER_ALREADY_EXISTS", "该邮箱已经是公司成员，请直接在现有成员区域分配项目。", 409);
     if (pendingInvitation) return apiError("INVITATION_ALREADY_PENDING", "该邮箱已有一份未过期邀请，请先撤销原邀请或等待对方接受。", 409);
+    let projectName: string | null = null;
     if (projectId) {
-      const project = await db.prepare("SELECT id FROM projects WHERE id = ? AND organization_id = ? AND deleted_at IS NULL AND status != 'archived'").bind(projectId, organizationId).first();
+      const project = await db.prepare("SELECT id, name FROM projects WHERE id = ? AND organization_id = ? AND deleted_at IS NULL AND status != 'archived'").bind(projectId, organizationId).first<{ id: string; name: string }>();
       if (!project) return apiError("PROJECT_NOT_FOUND", "指定项目不存在。", 404);
+      projectName = project.name;
     }
     const user = await ensureUser(identity);
     const quota = await checkOrganizationQuota(organizationId, user.id, "members");
@@ -117,11 +121,11 @@ export async function POST(request: Request) {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
     await db.batch([
-      db.prepare("INSERT INTO invitations (id, organization_id, project_id, email, organization_role, project_role, token_hash, status, expires_at, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, 'member', ?, ?, 'pending', ?, ?, ?, ?, ?)").bind(invitationId, organizationId, projectId, email, projectRole, tokenHash, expiresAt, user.id, user.id, now.toISOString(), now.toISOString()),
-      db.prepare("INSERT INTO audit_logs (id, organization_id, project_id, actor_user_id, action, target_type, target_id, metadata_json, created_at) VALUES (?, ?, ?, ?, 'invitation.created', 'invitation', ?, ?, ?)").bind(crypto.randomUUID(), organizationId, projectId, user.id, invitationId, JSON.stringify({ email, organizationRole: "member", assignedToProject: Boolean(projectId) }), now.toISOString()),
+      db.prepare("INSERT INTO invitations (id, organization_id, project_id, email, organization_role, project_role, token_hash, status, expires_at, created_by, updated_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)").bind(invitationId, organizationId, projectId, email, organizationRole, projectRole, tokenHash, expiresAt, user.id, user.id, now.toISOString(), now.toISOString()),
+      db.prepare("INSERT INTO audit_logs (id, organization_id, project_id, actor_user_id, action, target_type, target_id, metadata_json, created_at) VALUES (?, ?, ?, ?, 'invitation.created', 'invitation', ?, ?, ?)").bind(crypto.randomUUID(), organizationId, projectId, user.id, invitationId, JSON.stringify({ email, organizationRole, assignedToProject: Boolean(projectId) }), now.toISOString()),
     ]);
     const relativeAcceptUrl = `/accept-invitation?token=${token}`;
     const configuredOrigin = ((env as typeof env & { LAN_ACCESS_ORIGIN?: string }).LAN_ACCESS_ORIGIN ?? "").trim().replace(/\/$/u, "");
-    return Response.json({ invitation: { id: invitationId, email, status: "pending", expires_at: expiresAt, accept_url: configuredOrigin ? `${configuredOrigin}${relativeAcceptUrl}` : relativeAcceptUrl } }, { status: 201 });
+    return Response.json({ invitation: { id: invitationId, email, organization_role: organizationRole, project_id: projectId, project_name: projectName, status: "pending", expires_at: expiresAt, accept_url: configuredOrigin ? `${configuredOrigin}${relativeAcceptUrl}` : relativeAcceptUrl } }, { status: 201 });
   } catch (error) { return errorResponse(error); }
 }

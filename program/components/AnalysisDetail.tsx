@@ -385,7 +385,7 @@ export function AnalysisDetail({ videoId, organizationId, projectId, libraryEntr
     {detail.job?.id === analysis?.analysis_job_id && detail.job?.error_code === "ANALYSIS_RETRY_REPORT_RETAINED" && <div className="inline-alert" role="status">{detail.job.error_message}</div>}
     {running && <div className="report-running" role="status"><span className="report-running-dot" /><strong>{latestJob?.current_stage || "正在分析"}</strong><span>{latestJob?.progress ?? 0}%</span><button type="button" onClick={() => void load()}>刷新</button></div>}
     {view?.legacyNeedsReview && <div className="report-notice" role="status">这份历史报告未完整通过质量检查，请核对原始素材后再使用。</div>}
-    {view?.invalid && <div className="inline-alert" role="alert">这份报告没有完整通过格式检查。请查看原稿或重试未完成的部分。</div>}
+    {view?.invalid && <div className="inline-alert" role="alert">这份报告暂未完整生成，可先查看原稿或补全未完成的部分。</div>}
     <SplitWorkspace className="report-workspace">
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- Keyboard users can focus and scroll the media pane independently. */}
       <aside className="report-source-column" id="report-media" aria-label="视频资料与作品数据" tabIndex={0}><div className="report-player">{hasPlayableMedia ? detail.video.media_url && detail.video.content_type?.startsWith("audio/") ? <audio ref={node => { mediaRef.current = node; }} controls preload="metadata" src={detail.video.media_url} onLoadedMetadata={loadedMetadata}><track kind="captions" srcLang="zh" label="中文" src={captionTrack} /></audio> : <AnalysisVideoPlayer

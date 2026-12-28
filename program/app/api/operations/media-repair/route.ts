@@ -7,6 +7,7 @@ import {
   getOrganizationAccess,
 } from "../../../../db/runtime";
 import { apiError, errorResponse } from "../../../../lib/api-response";
+import { canAccessCompanySettings } from "../../../../lib/authorization";
 import { migrateMediaObjectToPrimary, type MediaMigrationStatus } from "../../../../lib/media-object-store";
 import { readRequestIdentity } from "../../../../lib/request-auth";
 
@@ -36,8 +37,8 @@ export async function POST(request: Request) {
     if (!parsed.success) return apiError("INVALID_MEDIA_REPAIR_REQUEST", "素材修复参数无效。", 400);
     const { organizationId, cursor, limit, dryRun } = parsed.data;
     const access = await getOrganizationAccess(identity.authSubject, organizationId);
-    if (!access || access.organizationRole !== "admin") {
-      return apiError("ADMIN_REQUIRED", "只有公司管理员可以检查或修复素材存储。", 403);
+    if (!access || !canAccessCompanySettings(access.organizationRole)) {
+      return apiError("ADMIN_REQUIRED", "只有公司管理员或技术人员可以检查或修复素材存储。", 403);
     }
 
     const db = getD1();

@@ -10,10 +10,11 @@ test("company identity is a single non-transferable admin plus employees", async
     readFile(new URL("../drizzle/0020_organization_admin_employee_roles.sql", import.meta.url), "utf8"),
     readFile(new URL("../drizzle/0045_simplify_company_and_space_roles.sql", import.meta.url), "utf8"),
   ]);
-  assert.match(roles, /organizationRoles = \["admin", "member"\]/);
+  assert.match(roles, /organizationRoles = \["admin", "technician", "member"\]/);
   assert.match(route, /ADMIN_ROLE_NOT_TRANSFERABLE/);
-  assert.match(route, /后续邀请只能添加公司员工/);
+  assert.match(route, /后续邀请只能添加公司员工或技术人员/);
   assert.match(workspace, /公司员工/);
+  assert.match(workspace, /技术人员/);
   assert.doesNotMatch(workspace, /value="readonly">只读成员/);
   assert.match(adminMigration, /idx_organization_one_active_admin/);
   assert.match(simplifiedMigration, /UPDATE project_members\s+SET role = 'member'/);

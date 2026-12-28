@@ -176,8 +176,18 @@ def normalize_compact_response_shape(response: Any, *, dimension_count: int,
     if not isinstance(response, Mapping):
         return response
     normalized = dict(response)
+    defaulted_empty_lists = 0
+    null_or_blank_fields = 0
     unit_changes = 0
-    units = response.get("u")
+    removed_duplicates = 0
+    removed_placeholders = 0
+    removed_duplicate_findings = 0
+    if set(response).issubset({"c", "g", "u", "f"}) and "c" in response and "f" in response:
+        for optional_key in ("g", "u"):
+            if optional_key not in normalized or normalized[optional_key] is None:
+                normalized[optional_key] = []
+                defaulted_empty_lists += 1
+    units = normalized.get("u")
     if isinstance(units, list):
         normalized_units = []
         for row in units:
@@ -188,9 +198,33 @@ def normalize_compact_response_shape(response: Any, *, dimension_count: int,
                 unit_changes += 1
             normalized_units.append(row)
         normalized["u"] = normalized_units
-    classes = response.get("c")
-    removed_duplicates = 0
-    removed_placeholders = 0
+    segments = normalized.get("g")
+    if isinstance(segments, list):
+        normalized_segments = []
+        for row in segments:
+            if isinstance(row, Mapping) and not (set(row) - {"k", "d", "t", "e", "x"}) and "t" in row and row["t"] is None:
+                row = {**row, "t": []}
+                null_or_blank_fields += 1
+            normalized_segments.append(row)
+        normalized["g"] = normalized_segments
+    classes = normalized.get("c")
+    if isinstance(classes, list):
+        normalized_classes = []
+        for row in classes:
+            if isinstance(row, Mapping) and not (set(row) - {"d", "s", "t", "p", "e", "r"}):
+                patch = {}
+                if "t" in row and row["t"] is None:
+                    patch["t"] = []
+                if "e" in row and row["e"] is None:
+                    patch["e"] = []
+                if isinstance(row.get("r"), str) and not row["r"].strip():
+                    patch["r"] = None
+                if patch:
+                    row = {**row, **patch}
+                    null_or_blank_fields += len(patch)
+            normalized_classes.append(row)
+        classes = normalized_classes
+        normalized["c"] = classes
     if isinstance(classes, list) and len(classes) > dimension_count:
         unique = {}
         placeholders = 0
@@ -228,11 +262,32 @@ def normalize_compact_response_shape(response: Any, *, dimension_count: int,
                 normalized["c"] = [item[1] for item in unique.values()]
                 removed_placeholders = placeholders
                 removed_duplicates = len(classes) - placeholders - len(unique)
-    if unit_changes or removed_duplicates or removed_placeholders:
+    findings = normalized.get("f")
+    if isinstance(findings, list) and len(findings) > 1:
+        unique_findings = {}
+        for row in findings:
+            if not isinstance(row, Mapping) or set(row) != {"k", "e", "x"} or type(row.get("k")) is not int:
+                break
+            try:
+                encoded = json.dumps(dict(row), sort_keys=True, allow_nan=False)
+            except (TypeError, ValueError):
+                break
+            section_key = row["k"]
+            if section_key in unique_findings and unique_findings[section_key][0] != encoded:
+                break
+            unique_findings.setdefault(section_key, (encoded, row))
+        else:
+            if len(unique_findings) < len(findings):
+                normalized["f"] = [item[1] for item in unique_findings.values()]
+                removed_duplicate_findings = len(findings) - len(unique_findings)
+    if (defaulted_empty_lists or null_or_blank_fields or unit_changes
+            or removed_duplicates or removed_placeholders or removed_duplicate_findings):
         logging.getLogger(__name__).info(
-            "compact_shape_normalization singleton_information_types=%d identical_classifications=%d "
-            "unrequested_empty_placeholders=%d",
-            unit_changes, removed_duplicates, removed_placeholders,
+            "compact_shape_normalization defaulted_empty_lists=%d null_or_blank_fields=%d "
+            "singleton_information_types=%d identical_classifications=%d "
+            "unrequested_empty_placeholders=%d identical_findings=%d",
+            defaulted_empty_lists, null_or_blank_fields, unit_changes,
+            removed_duplicates, removed_placeholders, removed_duplicate_findings,
         )
     return normalized
 
@@ -675,13 +730,15 @@ def decode_compact_response(response: Any, context: CompactContext, *,
                             ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     if hasattr(response, "model_dump"):
         response = response.model_dump(mode="json")
-    if not isinstance(response, Mapping) or set(response) != {"c", "g", "u", "f"}:
+    if not isinstance(response, Mapping):
         _fail("compact_response_shape")
     response = normalize_compact_response_shape(
         response, dimension_count=len(context.dimensions),
         information_type_count=len(context.information_type_ids), evidence_count=len(context.evidence),
         evidence_reference_limit=24 if context.review_context is not None else 8,
     )
+    if not isinstance(response, Mapping) or set(response) != {"c", "g", "u", "f"}:
+        _fail("compact_response_shape")
     recovery: list[dict[str, Any]] = []
     response = _validated_reference_rows(response, context, recovery)
     for key, maximum in (("c", len(context.dimensions)), ("g", context.limits["segments"]),

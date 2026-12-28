@@ -108,7 +108,8 @@ test("full delivery fixes supported features and preserves legacy method readers
   assert.doesNotMatch(operationsRoute, /UPDATE organization_settings SET plan_code = \?/);
   assert.doesNotMatch(operationsUi, /name="planCode"|升级套餐/);
   assert.match(operationsUi, /公司资料/);
-  assert.doesNotMatch(operationsUi, /EnvironmentSetupPanel|lastWorkerHeartbeat|analyzerOnline|结构化数据库/);
+  assert.doesNotMatch(operationsUi, /lastWorkerHeartbeat|analyzerOnline|结构化数据库/);
+  assert.match(operationsUi, /canViewPlatformOperations\(data\.organizationRole\) && <EnvironmentSetupPanel/);
 });
 
 test("factory reset backs up before replacing local state", () => {

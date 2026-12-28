@@ -238,7 +238,7 @@ export async function readWorkTaskBoard(organizationId: string, userId: string, 
     listWorkTasks(organizationId, userId, isAdmin, null), listWorkTaskUpdates(organizationId, userId, isAdmin),
     db.prepare(`SELECT u.id, COALESCE(NULLIF(u.display_name,''), u.email) AS name
       FROM organization_members member JOIN users u ON u.id = member.user_id
-      WHERE member.organization_id = ? AND member.status = 'active' AND u.status = 'active' AND member.role = 'member'
+      WHERE member.organization_id = ? AND member.status = 'active' AND u.status = 'active' AND member.role IN ('member', 'technician')
       ${isAdmin ? "" : "AND member.user_id = ?"} ORDER BY name, u.id`).bind(organizationId, ...(isAdmin ? [] : [userId])).all<{ id: string; name: string }>(),
     db.prepare(`SELECT p.id, p.name, member.user_id AS userId FROM projects p
       ${isAdmin ? "LEFT JOIN" : "INNER JOIN"} project_members member ON member.project_id = p.id AND member.organization_id = p.organization_id

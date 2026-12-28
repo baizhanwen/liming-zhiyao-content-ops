@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-test("enterprise-space membership is binary", async () => {
+test("organization roles include admin, technician, and member while project role stays member", async () => {
   const { organizationRoles, projectRoles } = await import("../lib/authorization.ts");
-  assert.deepEqual([...organizationRoles], ["admin", "member"]);
+  assert.deepEqual([...organizationRoles], ["admin", "technician", "member"]);
   assert.deepEqual([...projectRoles], ["member"]);
 });
 test('explicit model allowlists reject unsupported provider or model', async () => {

@@ -154,3 +154,16 @@ test("a missing section is distinguished from an inapplicable section", t => {
   const { reportRecoverySummary } = f.load("lib/analysis-recovery-view.ts");
   assert.equal(reportRecoverySummary(view), "待补分析：文案、价值与行动（缺少分析所需的材料）。");
 });
+
+test("schema_invalid failure uses friendly business wording while retaining diagnostic failure_kind", t => {
+  const f = runtimeFixture(t), report = historicalPartialReport();
+  const section = report.unified_report.sections[1];
+  section.reason = "schema_invalid";
+  section.diagnostics.failure_kind = "schema_invalid";
+  const view = f.load("lib/analysis-report-view.ts").analysisReportView("analysis.v12", report);
+  const { reportRecoverySummary } = f.load("lib/analysis-recovery-view.ts");
+  const summary = reportRecoverySummary(view);
+  assert.equal(summary, "待补分析：文案、价值与行动（暂未完整生成，可点击补全）。");
+  assert.doesNotMatch(summary, /格式检查|格式不符合约定|schema_invalid/);
+  assert.equal(view.unified.sections[1].diagnostics.failure_kind, "schema_invalid");
+});

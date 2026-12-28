@@ -48,3 +48,16 @@ test("a signed-in admin on loopback cannot inspect or control the analyzer via t
   }
   assert.deepEqual(f.calls, []);
 });
+
+test("only a signed-in technician on loopback with matching origin can manage the analyzer", async t => {
+  const f = fixture(t);
+  f.identity.role = "technician";
+  assert.equal((await f.route.GET(new Request(`${origin}/api/analyzer-environment?organizationId=${organizationId}`))).status, 200);
+  for (const action of ["setup", "check", "start", "stop"]) {
+    assert.equal((await f.route.POST(post({ organizationId, action }))).status, 202);
+  }
+  assert.deepEqual(f.calls, [undefined, "setup", "check", "start", "stop"]);
+  assert.equal((await f.route.POST(post({ organizationId, action: "setup" }, "http://192.0.2.1:3000", "http://192.0.2.1:3000"))).status, 403);
+  assert.equal((await f.route.POST(post({ organizationId, action: "setup" }, "https://other.invalid"))).status, 403);
+  assert.deepEqual(f.calls, [undefined, "setup", "check", "start", "stop"]);
+});

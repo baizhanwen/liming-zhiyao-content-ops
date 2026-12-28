@@ -43,6 +43,7 @@ from .visual_mode import job_visual_analysis_mode
 from .visual_sampling import job_visual_sampling_level
 
 PIPELINE_VERSION = "unified-analysis.v2"
+MAX_CONTENT_MODULE_ATTEMPTS = 3
 PROMPT_VERSION = "video-analysis.v12-reviewed-v2"
 
 
@@ -168,10 +169,11 @@ def analyze_reviewed(analyzer: Any, job: Any, media: Any, transcript: Any, visua
         repairing = "response_repair" in payload
         request_payload = payload
         call_key = "canonical:" + str(payload.get("batch_id", "default")) if task in {"canonical_review", "canonical_repair"} else task
+        call_limit = MAX_CONTENT_MODULE_ATTEMPTS if task.startswith("content_classification:") else 2
         for attempt in range(1 if repairing or whole_script else 2):
             with lock:
                 used = paid_calls.get(call_key, 0)
-                if used >= 2:
+                if used >= call_limit:
                     if repairing:
                         # A length retry may already have used the final call.
                         # Carry the rejected response's issues into the saved failure.

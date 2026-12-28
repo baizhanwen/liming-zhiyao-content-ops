@@ -232,7 +232,7 @@ def test_length_retry_increases_tokens_and_shares_two_call_review_repair_budget(
 
 @pytest.mark.parametrize('tool_names', [('CompactContentResponse_visual',), ('unrelated_tool',),
                                       ('CompactContentResponse_visual', 'CompactContentResponse_visual')])
-def test_visual_length_then_tool_validation_preserves_failure_within_two_call_cap(tool_names):
+def test_visual_length_then_tool_validation_preserves_failure_within_three_call_cap(tool_names):
     task = 'content_classification:visual'
     candidate = {'c': [{'d': 99, 's': 1, 'r': 'private-model-candidate'}], 'g': [], 'u': [], 'f': []}
     response_model = create_compact_response_model('visual')
@@ -248,11 +248,11 @@ def test_visual_length_then_tool_validation_preserves_failure_within_two_call_ca
         failed_attempts=[FailedAttempt(1, invalid.value, completion)],
     )
     sdk = ReviewedSdk()
-    sdk.failures = {task: ['length', error]}
+    sdk.failures = {task: ['length', error, error]}
     result, sdk, ledger, checkpoints = run_reviewed(sdk)
 
-    assert sdk.attempts[task] == 2
-    assert len([row for row in ledger.events if row['task'] == task and row['status'] == 'failed']) == 2
+    assert sdk.attempts[task] == 3
+    assert len([row for row in ledger.events if row['task'] == task and row['status'] == 'failed']) == 3
     visual = next(row for row in result.report['unified_report']['sections'] if row['key'] == 'visual')
     assert visual['status'] == 'failed'
     assert visual['diagnostics']['failure_kind'] == 'schema_invalid'

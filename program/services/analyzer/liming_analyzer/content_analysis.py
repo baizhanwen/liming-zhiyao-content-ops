@@ -20,6 +20,7 @@ MODULES = (
     "visual",
     "synthesis",
 )
+MAX_AUTOMATIC_REPAIR_ROUNDS = 2
 STATES = ("known", "unknown", "not_acquired", "not_applicable")
 _CLASS_FIELDS = {"dimension_id", "state", "tags", "primary_tag", "reason", "evidence_ids"}
 _SEGMENT_FIELDS = {
@@ -1669,46 +1670,61 @@ def build_content_analysis_bundle(
                     remember(error, raw)
                     error_to_repair = error
 
-        kind = getattr(error_to_repair, "safe_failure_kind", None)
-        if kind not in {"schema_invalid", "evidence_invalid"}:
-            raise error_to_repair
-        issues = getattr(error_to_repair, "safe_validation_issues", None)
-        issues = [issue for issue in issues if isinstance(issue, str)
-                  and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,180}", issue)][:24] if isinstance(issues, list) else []
-        repair_wire = {**wire, "response_repair": {
-            "issues": issues or [kind],
-            "instruction": "修复本模块上次返回的字段或引用错误，重新返回完整c/g/u/f。"
-                           "c恰好覆盖expected_d一次；c.t为标签数组，u.t为单个数字。"
-                           f"每条c/g/u/f.e最多{24 if context.review_context is not None else 8}个不同的有效索引。"
-                           "too_long的actual/limit是实际条数/允许上限；先核对标出的精确字段位置。"
-                           "不得截短事件范围或删掉关键依据来保留原判断；无法完整支持时省略该事件/结论并将相应分类标为无法判断。"
-                           "已判断分类必须引用支持该标签的输入证据。不能编造引用或将不确定内容标成已确认。",
-        }}
-        if estimate_content_tokens(repair_wire) + budget["sdk_schema_reserve_tokens"] > budget["input_token_limit"]:
-            raise error_to_repair
-        def repair() -> tuple[dict[str, Any], bool]:
-            # The caller acknowledges a complete failure candidate before this
-            # additional request. All paid calls share the module's finite cap.
-            try:
-                repaired = request_classification(module, repair_wire, budget["modules"][module])
-            except Exception as error:
-                candidate = getattr(error, "safe_candidate", None)
-                if candidate is not None:
-                    try:
-                        return checked(candidate, "repair_sdk_candidate")
-                    except (CompactProtocolError, TypeError, ValueError, KeyError) as validation_error:
-                        _merge_validation_issues(validation_error, error)
-                        remember(validation_error, candidate)
-                        raise validation_error from error
-                remember(error, raw)
-                raise
-            try:
-                return checked(repaired, "repair_response")
-            except (CompactProtocolError, TypeError, ValueError, KeyError) as error:
-                remember(error, repaired)
-                raise
+        def build_repair(err: Exception, previous_raw: Any, repair_round: int) -> Any:
+            kind = getattr(err, "safe_failure_kind", None)
+            if kind not in {"schema_invalid", "evidence_invalid"}:
+                return None
+            issues = getattr(err, "safe_validation_issues", None)
+            issues = [issue for issue in issues if isinstance(issue, str)
+                      and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,180}", issue)][:24] if isinstance(issues, list) else []
+            repair_wire = {**wire, "response_repair": {
+                "issues": issues or [kind],
+                "instruction": "修复本模块上次返回的字段或引用错误，重新返回完整c/g/u/f。"
+                               "c恰好覆盖expected_d一次；c.t为标签数组，u.t为单个数字。"
+                               f"每条c/g/u/f.e最多{24 if context.review_context is not None else 8}个不同的有效索引。"
+                               "too_long的actual/limit是实际条数/允许上限；先核对标出的精确字段位置。"
+                               "不得截短事件范围或删掉关键依据来保留原判断；无法完整支持时省略该事件/结论并将相应分类标为无法判断。"
+                               "已判断分类必须引用支持该标签的输入证据。不能编造引用或将不确定内容标成已确认。",
+            }}
+            if estimate_content_tokens(repair_wire) + budget["sdk_schema_reserve_tokens"] > budget["input_token_limit"]:
+                return None
 
-        error_to_repair._compact_repair = repair
+            def repair() -> tuple[dict[str, Any], bool]:
+                # The caller acknowledges a complete failure candidate before each
+                # additional request. All paid calls share the module's finite cap.
+                next_error: Exception
+                next_raw: Any = previous_raw
+                try:
+                    repaired = request_classification(module, repair_wire, budget["modules"][module])
+                except Exception as error:
+                    candidate = getattr(error, "safe_candidate", None)
+                    if candidate is not None:
+                        try:
+                            return checked(candidate, "repair_sdk_candidate")
+                        except (CompactProtocolError, TypeError, ValueError, KeyError) as validation_error:
+                            _merge_validation_issues(validation_error, error)
+                            remember(validation_error, candidate)
+                            next_error, next_raw = validation_error, candidate
+                    else:
+                        remember(error, previous_raw)
+                        next_error, next_raw = error, previous_raw
+                else:
+                    try:
+                        return checked(repaired, "repair_response")
+                    except (CompactProtocolError, TypeError, ValueError, KeyError) as error:
+                        remember(error, repaired)
+                        next_error, next_raw = error, repaired
+                if repair_round < MAX_AUTOMATIC_REPAIR_ROUNDS:
+                    next_repair = build_repair(next_error, next_raw, repair_round + 1)
+                    if callable(next_repair):
+                        next_error._compact_repair = next_repair
+                raise next_error
+
+            return repair
+
+        repair_step = build_repair(error_to_repair, raw, 1)
+        if callable(repair_step):
+            error_to_repair._compact_repair = repair_step
         raise error_to_repair
 
     plans = [(module, payload) for module in MODULES[:3] if (payload := prepare(module)) is not None]
@@ -1808,22 +1824,24 @@ def build_content_analysis_bundle(
             try:
                 result, reused = execute(module, payload)
             except Exception as error:
-                candidate = getattr(error, "_compact_failure_candidate", None)
-                repair = getattr(error, "_compact_repair", None)
-                if not callable(repair):
-                    synthesis_failure = candidate
-                    raise
-                if candidate is not None and on_module_failure is not None:
+                current_error = error
+                while True:
+                    candidate = getattr(current_error, "_compact_failure_candidate", None)
+                    repair = getattr(current_error, "_compact_repair", None)
+                    if not callable(repair):
+                        synthesis_failure = candidate
+                        raise current_error
+                    if candidate is not None and on_module_failure is not None:
+                        try:
+                            on_module_failure(module, candidate)
+                        except BaseException as acknowledgement_error:
+                            checkpoint_error = acknowledgement_error
+                            raise
                     try:
-                        on_module_failure(module, candidate)
-                    except BaseException as acknowledgement_error:
-                        checkpoint_error = acknowledgement_error
-                        raise
-                try:
-                    result, reused = repair()
-                except Exception as repair_error:
-                    synthesis_failure = getattr(repair_error, "_compact_failure_candidate", None)
-                    raise
+                        result, reused = repair()
+                        break
+                    except Exception as repair_error:
+                        current_error = repair_error
             completed[module] = result
             if module == "synthesis" and not reused:
                 synthesis_checkpoint = result

@@ -52,17 +52,22 @@ test("encrypted credentials cannot be replayed under a different role or endpoin
   await assert.rejects(models.readEffectiveModelRuntime(i.organizationId), error => error.code === "MODEL_SETTINGS_DECRYPT_FAILED");
 });
 
-test("model settings reject private endpoints and deny non-admin reads and writes", async t => {
+test("model settings reject private endpoints, allow technicians, and deny regular members", async t => {
   const { f, installation: i, models } = await fixture(t);
   for (const url of ["http://localhost:3000/v1", "https://127.0.0.1/v1", "https://secret@api.example.invalid/v1", "https://models.local/v1"]) {
     assert.throws(() => models.validateModelEndpoint(url));
   }
-  f.identity.role = "member";
   const route = f.load("app/api/model-settings/route.ts");
+  f.identity.role = "member";
   const get = await route.GET(new Request("https://app.example.invalid/api/model-settings?organizationId=" + i.organizationId));
   assert.equal(get.status, 403);
   const put = await route.PUT(new Request("https://app.example.invalid/api/model-settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ organizationId: i.organizationId, roles: {} }) }));
   assert.equal(put.status, 403);
+  f.identity.role = "technician";
+  const techGet = await route.GET(new Request("https://app.example.invalid/api/model-settings?organizationId=" + i.organizationId));
+  assert.equal(techGet.status, 200);
+  const techPut = await route.PUT(new Request("https://app.example.invalid/api/model-settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ organizationId: i.organizationId, roles: { analysisText: { provider: "fixture", baseUrl: "https://models.example.invalid/v1", model: "tech-model" } } }) }));
+  assert.equal(techPut.status, 200);
 });
 
 test("a freshly queued leased job can read its model snapshot while other workers and stale versions cannot", async t => {

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ensureUser, getOrganizationAccess } from "../../../db/runtime";
 import { apiError, errorResponse } from "../../../lib/api-response";
+import { canManageModelSettings } from "../../../lib/authorization";
 import { readRequestIdentity } from "../../../lib/request-auth";
 import { ModelSettingsError, readModelSettings, saveModelSettings } from "../../../lib/model-settings";
 
@@ -13,7 +14,7 @@ export async function GET(request: Request) {
   const organizationId = new URL(request.url).searchParams.get("organizationId") || "";
   try {
     const access = await getOrganizationAccess(identity.authSubject, organizationId);
-    if (!access || access.organizationRole !== "admin") return apiError("ADMIN_REQUIRED", "只有公司管理员可以管理模型配置。", 403);
+    if (!access || !canManageModelSettings(access.organizationRole)) return apiError("ADMIN_REQUIRED", "只有公司管理员或技术人员可以管理模型配置。", 403);
     return Response.json({ ...await readModelSettings(organizationId), canManage: true }, { headers: { "cache-control": "no-store" } });
   } catch (error) {
     if (error instanceof ModelSettingsError) return apiError(error.code, error.message, error.status);
@@ -31,7 +32,7 @@ export async function PUT(request: Request) {
     if (!parsed.success) return apiError("INVALID_MODEL_SETTINGS", "模型配置格式无效。", 400);
     const { organizationId, roles, version } = parsed.data;
     const access = await getOrganizationAccess(identity.authSubject, organizationId);
-    if (!access || access.organizationRole !== "admin") return apiError("ADMIN_REQUIRED", "只有公司管理员可以管理模型配置。", 403);
+    if (!access || !canManageModelSettings(access.organizationRole)) return apiError("ADMIN_REQUIRED", "只有公司管理员或技术人员可以管理模型配置。", 403);
     const user = await ensureUser(identity);
     return Response.json({ ...await saveModelSettings(organizationId, user.id, roles, version), canManage: true }, { headers: { "cache-control": "no-store" } });
   } catch (error) {

@@ -562,13 +562,13 @@ def test_repeated_wrapped_schema_failure_keeps_candidate_internal_and_bounds_for
 
     task = "content_classification:" + MODULES[1]
     with patch("liming_analyzer.unified_analysis.UnifiedRequestError", CapturingRequestError):
-        result, sdk, ledger, *_rest = run_unified(sdk=OfflineSdk(failures={task: [wrapped, wrapped]}))
-    assert len([row for row in sdk.calls if row["task"] == task]) == 2
+        result, sdk, ledger, *_rest = run_unified(sdk=OfflineSdk(failures={task: [wrapped, wrapped, wrapped]}))
+    assert len([row for row in sdk.calls if row["task"] == task]) == 3
     assert not any(row["task"] == "content_classification:synthesis" for row in sdk.calls)
-    assert len(failures) == 2 and all(failure.safe_candidate == candidate for failure in failures)
+    assert len(failures) == 3 and all(failure.safe_candidate == candidate for failure in failures)
     assert failures[0].diagnostics["failure_kind"] == "schema_invalid"
     assert module_section(result, MODULES[1])["diagnostics"]["failure_kind"] == "schema_invalid"
-    assert len([row for row in ledger.events if row["status"] == "failed"]) == 2
+    assert len([row for row in ledger.events if row["status"] == "failed"]) == 3
     public = json.dumps(result.report) + json.dumps(ledger.events) + caplog.text
     for private in ("private-exception-message", "private-request-prompt", "private-api-key", "private-candidate-only"):
         assert private not in public

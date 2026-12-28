@@ -163,7 +163,7 @@ export function ModelSettingsPanel({ organizationId, canManage, onSaved }: {
 
   const editable = canManage && snapshot?.canManage !== false;
   return <article id="model-settings" className="panel operations-panel">
-    <div className="panel-heading"><div><h2>模型配置</h2></div><span>{editable ? "管理员可修改" : "仅管理员可修改"}</span></div>
+    <div className="panel-heading"><div><h2>模型配置</h2></div><span>{editable ? "管理员与技术人员可修改" : "仅管理员与技术人员可修改"}</span></div>
     <p className={styles.intro} id="model-settings-guidance">密钥留空会保留原配置。更换模型提供方或接口地址时，请填写对应密钥。测试已保存的模型配置可能产生少量用量。</p>
     <datalist id="model-provider-options">{["glm", "deepseek", "openai-compatible", "openai", "minimax", "minimax-token-plan", "qwen", "dashscope"].map(provider => <option key={provider} value={provider} />)}</datalist>
     {error && <p className={`${styles.message} ${styles.error}`} role="alert">{error}</p>}

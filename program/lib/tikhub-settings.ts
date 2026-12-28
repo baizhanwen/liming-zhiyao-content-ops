@@ -9,11 +9,11 @@ const endpoint = { provider: "tikhub", baseUrl: "https://api.tikhub.io" };
 const activeAdministrator = `SELECT 1 FROM organization_members m
   JOIN organizations o ON o.id = m.organization_id AND o.status = 'active'
   JOIN users u ON u.id = m.user_id AND u.status = 'active'
-  WHERE m.organization_id = ? AND m.user_id = ? AND m.status = 'active' AND m.role = 'admin'`;
+  WHERE m.organization_id = ? AND m.user_id = ? AND m.status = 'active' AND m.role IN ('admin', 'technician')`;
 
 async function requireCurrentAdmin(organizationId: string, userId: string) {
   if (!await getD1().prepare(activeAdministrator).bind(organizationId, userId).first()) {
-    throw new OrganizationSettingsError("ADMIN_REQUIRED", "只有当前公司的管理员可以修改 TikHub 配置。", 403);
+    throw new OrganizationSettingsError("ADMIN_REQUIRED", "只有当前公司的管理员或技术人员可以修改 TikHub 配置。", 403);
   }
 }
 

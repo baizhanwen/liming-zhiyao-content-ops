@@ -143,7 +143,7 @@ export function EnvironmentSetupPanel({ organizationId, canManage }: { organizat
         <button type="button" className="secondary-button" disabled={disabled || !(snapshot?.processRunning || snapshot?.workerRunning)} onClick={() => void execute("stop")}>{submitting === "stop" ? "正在停止…" : "停止服务"}</button>
         <button type="button" className="secondary-button" disabled={!canManage || Boolean(submitting) || jobRunning} onClick={() => snapshot?.available ? void execute("check") : void refresh()}>{submitting === "check" ? "正在检查…" : "重新检查"}</button>
       </div>
-      {!canManage && <p className={styles.message}>只有公司管理员可以配置环境或管理服务。</p>}
+      {!canManage && <p className={styles.message}>只有技术人员可以配置环境或管理服务。</p>}
       {snapshot?.workerRunning && <p className={styles.message}>环境完整时直接复用；修复需要重启服务时，请先等待当前分析任务完成。</p>}
       {error && <p className={`${styles.message} ${styles.failure}`} role="alert">{error}</p>}
       {snapshot?.job && <div className={styles.job}>

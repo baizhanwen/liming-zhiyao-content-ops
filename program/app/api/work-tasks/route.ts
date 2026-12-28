@@ -62,7 +62,7 @@ export async function POST(request: Request) {
     if (due.getTime() <= Date.now()) return apiError("TASK_DUE_INVALID", "截止时间必须晚于当前时间。", 400);
     const [assignee, project] = await Promise.all([
       db.prepare(`SELECT 1 AS allowed FROM organization_members member JOIN users u ON u.id = member.user_id
-        WHERE member.organization_id = ? AND member.user_id = ? AND member.role = 'member' AND member.status = 'active' AND u.status = 'active'`)
+        WHERE member.organization_id = ? AND member.user_id = ? AND member.role IN ('member', 'technician') AND member.status = 'active' AND u.status = 'active'`)
         .bind(organizationId, assigneeUserId).first(),
       projectId ? db.prepare(`SELECT EXISTS(SELECT 1 FROM project_members m WHERE m.project_id=p.id AND m.organization_id=p.organization_id
         AND m.user_id=? AND m.status='active') AS allowed FROM projects p WHERE p.organization_id=? AND p.id=? AND p.deleted_at IS NULL AND p.status!='archived'`)
@@ -82,7 +82,7 @@ export async function POST(request: Request) {
           SELECT 1 FROM organization_members m JOIN users u ON u.id=m.user_id
           WHERE m.organization_id=? AND m.user_id=? AND m.role='admin' AND m.status='active' AND u.status='active')
         AND EXISTS (SELECT 1 FROM organization_members m JOIN users u ON u.id=m.user_id
-          WHERE m.organization_id=? AND m.user_id=? AND m.role='member' AND m.status='active' AND u.status='active')
+          WHERE m.organization_id=? AND m.user_id=? AND m.role IN ('member', 'technician') AND m.status='active' AND u.status='active')
         AND (? IS NULL OR EXISTS (SELECT 1 FROM projects p JOIN project_members m ON m.project_id=p.id AND m.organization_id=p.organization_id
           WHERE p.id=? AND p.organization_id=? AND p.status!='archived' AND p.deleted_at IS NULL AND m.user_id=? AND m.status='active'))
         ON CONFLICT(organization_id, created_by, request_id) DO NOTHING`)

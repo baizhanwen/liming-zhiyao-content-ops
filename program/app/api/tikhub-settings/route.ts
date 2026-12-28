@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { getOrganizationAccess } from "../../../db/runtime";
 import { apiError, errorResponse } from "../../../lib/api-response";
+import { canManageModelSettings } from "../../../lib/authorization";
 import { readBoundedJson, RequestBodyError } from "../../../lib/bounded-request-body";
 import { OrganizationSettingsError } from "../../../lib/organization-settings-credential";
 import { readRequestIdentity } from "../../../lib/request-auth";
@@ -29,7 +30,7 @@ export async function GET(request: Request) {
   if (!id.success) return apiError("ORGANIZATION_REQUIRED", "请选择公司。", 400);
   try {
     const access = await getOrganizationAccess(identity.authSubject, id.data);
-    if (access?.organizationRole !== "admin") return apiError("ADMIN_REQUIRED", "仅公司管理员可查看 TikHub 配置。", 403);
+    if (!canManageModelSettings(access?.organizationRole)) return apiError("ADMIN_REQUIRED", "仅公司管理员或技术人员可查看 TikHub 配置。", 403);
     return Response.json({ ...await readTikHubSettings(id.data), canManage: true }, { headers: privateHeaders });
   } catch (error) { return settingsError(error); }
 }
@@ -47,7 +48,7 @@ export async function PUT(request: Request) {
     if (!parsed.success) return apiError("INVALID_TIKHUB_SETTINGS", "TikHub 配置格式无效。", 400);
     const { organizationId, version, apiKey, clearApiKey } = parsed.data;
     const access = await getOrganizationAccess(identity.authSubject, organizationId);
-    if (access?.organizationRole !== "admin") return apiError("ADMIN_REQUIRED", "仅公司管理员可修改 TikHub 配置。", 403);
+    if (!access || !canManageModelSettings(access.organizationRole)) return apiError("ADMIN_REQUIRED", "仅公司管理员或技术人员可修改 TikHub 配置。", 403);
     const saved = await saveTikHubSettings(organizationId, access.userId, { apiKey, clearApiKey }, version);
     return Response.json({ ...saved, canManage: true }, { headers: privateHeaders });
   } catch (error) { return settingsError(error); }

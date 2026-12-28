@@ -53,8 +53,10 @@ test("administrators assign employees to spaces without secondary roles", async 
   assert.match(manager, /activeEmployees\.map/);
   assert.doesNotMatch(manager, /member\.role === "admin" \? <span className="member-project-count">全部项目/);
   assert.doesNotMatch(manager, /requestMemberRoleChange/);
-  assert.match(manager, /organizationRole: "member"/);
-  assert.match(manager, /value="公司员工" readOnly/);
+  assert.match(manager, /organizationRole: inviteRole/);
+  assert.match(manager, /<option value="member">公司员工<\/option>/);
+  assert.match(manager, /<option value="technician">技术人员<\/option>/);
+  assert.match(manager, /member-role-select/);
   assert.match(manager, /inviteProjectId/);
   assert.match(projectsRoute, /pm\.organization_id = p\.organization_id/);
   assert.match(projectsRoute, /all_pm\.organization_id = p\.organization_id/);

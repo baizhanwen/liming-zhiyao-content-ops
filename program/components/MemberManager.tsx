@@ -1,6 +1,7 @@
 "use client";
 
 import { SplitWorkspace } from "./SplitWorkspace";
+import { WorkbenchLink as Link } from "./WorkbenchLink";
 import { scopedFetch, rememberCurrentScope } from "../lib/client-scope";
 
 import { FormEvent, useEffect, useRef, useState } from "react";
@@ -12,7 +13,7 @@ type Invitation = { id: string; email: string; organization_role: string; projec
 type ProjectMembership = { member_id: string; project_id: string };
 type PendingMemberStatus = { member: Member; status: "suspended" | "removed" };
 
-const organizationRoleLabels: Record<string, string> = { admin: "公司管理员", member: "公司员工" };
+const organizationRoleLabels: Record<string, string> = { admin: "公司管理员", technician: "技术人员", member: "公司员工" };
 
 async function responseMessage(response: Response) {
   const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
@@ -21,6 +22,7 @@ async function responseMessage(response: Response) {
 
 export function MemberManager() {
   const [organizations, setOrganizations] = useState<Organization[]>([]);
+  const [hasOrganization, setHasOrganization] = useState(false);
   const [organizationId, setOrganizationId] = useState("");
   const [role, setRole] = useState("");
   const [members, setMembers] = useState<Member[]>([]);
@@ -33,6 +35,7 @@ export function MemberManager() {
   const [loading, setLoading] = useState(true);
   const [inviting, setInviting] = useState(false);
   const [inviteProjectId, setInviteProjectId] = useState("");
+  const [inviteRole, setInviteRole] = useState<"member" | "technician">("member");
   const [inviteUrl, setInviteUrl] = useState("");
   const [copyMessage, setCopyMessage] = useState("");
   const [currentUserId, setCurrentUserId] = useState("");
@@ -71,10 +74,12 @@ export function MemberManager() {
         if (!response.ok) throw new Error(await responseMessage(response));
         const body = await response.json() as { organizations: Organization[] };
         if (!active) return;
+        setHasOrganization(body.organizations.length > 0);
+        const managed = body.organizations.filter((organization) => organization.role === "admin");
         const params = new URLSearchParams(window.location.search);
         const requestedOrganizationId = params.get("organizationId") ?? "";
-        const first = body.organizations.some((organization) => organization.id === requestedOrganizationId) ? requestedOrganizationId : body.organizations[0]?.id ?? "";
-        setOrganizations(body.organizations);
+        const first = managed.some((organization) => organization.id === requestedOrganizationId) ? requestedOrganizationId : managed[0]?.id ?? "";
+        setOrganizations(managed);
         setOrganizationId(first);
         if (first) await loadScope(first, params.get("projectId") ?? "");
       } catch (reason) {
@@ -90,12 +95,12 @@ export function MemberManager() {
   async function invite(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setError(""); setInviteUrl(""); setCopyMessage(""); setInviting(true);
     const formElement = event.currentTarget; const form = new FormData(formElement);
-    const response = await scopedFetch("/api/members", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ organizationId, email: form.get("email"), organizationRole: "member", projectId: form.get("projectId") || undefined }) });
+    const response = await scopedFetch("/api/members", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ organizationId, email: form.get("email"), organizationRole: inviteRole, projectId: form.get("projectId") || undefined }) });
     if (!response.ok) { setError(await responseMessage(response)); setInviting(false); return; }
     const body = await response.json() as { invitation: Invitation & { accept_url: string } };
     setInvitations((current) => [body.invitation, ...current]);
     setInviteUrl(new URL(body.invitation.accept_url, window.location.origin).toString());
-    formElement.reset(); setInviteProjectId(selectedProjectId); setInviting(false);
+    formElement.reset(); setInviteProjectId(selectedProjectId); setInviteRole("member"); setInviting(false);
   }
 
   async function updateMember(member: Member, next: { role?: string; status?: string }) {
@@ -157,19 +162,21 @@ export function MemberManager() {
 
   if (loading) return <div className="management-state" role="status">正在载入成员与权限…</div>;
   if (error && organizations.length === 0) return <div className="management-state error-state"><strong>暂时无法进入成员空间</strong><p>{error}</p><small>请确认本地身份已启用，并先完成公司初始化。</small></div>;
-  if (!organizationId) return <div className="empty-panel"><h2>请先创建公司空间</h2><p>进入企业空间页面完成公司初始化后，即可邀请成员。</p><a className="primary-button link-button" href="/projects">前往企业空间</a></div>;
+  if (!organizationId) return hasOrganization
+    ? <div className="empty-panel"><h2>仅公司管理员可查看成员与权限</h2><p>当前账号没有该公司的成员管理权限。</p><Link className="primary-button link-button" href="/">返回工作台</Link></div>
+    : <div className="empty-panel"><h2>请先创建公司空间</h2><p>进入企业空间页面完成公司初始化后，即可邀请成员。</p><a className="primary-button link-button" href="/projects">前往企业空间</a></div>;
 
   const selectedProject = projects.find((project) => project.id === selectedProjectId) ?? null;
   const activeMembers = members.filter((member) => member.status === "active");
-  const activeEmployees = activeMembers.filter((member) => member.role === "member");
+  const activeEmployees = activeMembers.filter((member) => member.role !== "admin");
   const assignedCount = projectMemberships.filter((membership) => membership.project_id === selectedProjectId && activeEmployees.some((member) => member.id === membership.member_id)).length;
 
   return <><SplitWorkspace className="management-layout members-layout">
     <section className="management-main">
       <div className="management-toolbar"><label>公司<select value={organizationId} onChange={async (event) => { const id = event.target.value; setOrganizationId(id); await loadScope(id); }}>{organizations.map((organization) => <option value={organization.id} key={organization.id}>{organization.name}</option>)}</select></label><span>{members.filter((member) => member.status === "active").length} 位有效成员</span></div>
       {error && <div className="inline-alert" role="alert">{error}</div>}
-      <article className="panel member-table"><table><caption className="sr-only">公司成员列表</caption><thead><tr><th>成员</th><th>公司角色</th><th>已分配空间</th><th>状态与操作</th><th>加入时间</th></tr></thead><tbody>{members.map((member) => <tr key={member.id}><td><div className="member-cell"><span className="member-avatar">{(member.display_name || member.email).slice(0, 1).toUpperCase()}</span><span><strong>{member.display_name || member.email}</strong><small>{member.email}</small></span></div></td><td><span>{organizationRoleLabels[member.role] ?? member.role}</span></td><td><span className="member-project-count">{projectMemberships.filter((membership) => membership.member_id === member.id).length} 个企业空间{member.role === "admin" && <small>另有全局管理权</small>}</span></td><td><div className="member-status-management"><span className={`status ${member.status === "active" ? "success" : "warning"}`}>{member.status === "active" ? "有效" : "已暂停"}</span>{role === "admin" && (member.id === currentUserId ? <small className="self-protection-note">唯一管理员身份不可转让或停用</small> : <div className="member-status-actions">{member.status === "active" ? <button type="button" disabled={savingId === member.id} onClick={() => setPendingMemberStatus({ member, status: "suspended" })}>暂停</button> : <button className="restore" type="button" disabled={savingId === member.id} onClick={() => void updateMember(member, { status: "active" })}>恢复</button>}<button className="remove" type="button" disabled={savingId === member.id} onClick={() => setPendingMemberStatus({ member, status: "removed" })}>移除</button></div>)}</div></td><td>{new Date(member.created_at).toLocaleDateString("zh-CN")}</td></tr>)}</tbody></table></article>
-      {invitations.length > 0 && <article className="panel pending-panel"><div className="panel-heading"><div><p className="section-kicker">待接受邀请</p><h2>{invitations.length} 份有效邀请尚未完成</h2></div></div>{invitations.map((invitation) => <div className="pending-row pending-actions" key={invitation.id}><span>{invitation.email}</span><small>公司员工 · {invitation.project_name ? `已预分配至 ${invitation.project_name}` : "暂未分配企业空间"}</small><em>{new Date(invitation.expires_at).toLocaleDateString("zh-CN")} 到期</em><button type="button" disabled={savingId === invitation.id} onClick={() => void revokeInvitation(invitation.id)}>撤销</button></div>)}</article>}
+      <article className="panel member-table"><table><caption className="sr-only">公司成员列表</caption><thead><tr><th>成员</th><th>公司角色</th><th>已分配空间</th><th>状态与操作</th><th>加入时间</th></tr></thead><tbody>{members.map((member) => <tr key={member.id}><td><div className="member-cell"><span className="member-avatar">{(member.display_name || member.email).slice(0, 1).toUpperCase()}</span><span><strong>{member.display_name || member.email}</strong><small>{member.email}</small></span></div></td><td>{role === "admin" && member.role !== "admin" ? <select className="member-role-select" aria-label={`调整 ${member.display_name || member.email} 的公司角色`} value={member.role} disabled={savingId === member.id} onChange={(event) => void updateMember(member, { role: event.target.value })}><option value="member">公司员工</option><option value="technician">技术人员</option></select> : <span>{organizationRoleLabels[member.role] ?? member.role}</span>}</td><td><span className="member-project-count">{projectMemberships.filter((membership) => membership.member_id === member.id).length} 个企业空间{member.role === "admin" && <small>另有全局管理权</small>}{member.role === "technician" && <small>含运维与模型设置权</small>}</span></td><td><div className="member-status-management"><span className={`status ${member.status === "active" ? "success" : "warning"}`}>{member.status === "active" ? "有效" : "已暂停"}</span>{role === "admin" && (member.id === currentUserId ? <small className="self-protection-note">唯一管理员身份不可转让或停用</small> : <div className="member-status-actions">{member.status === "active" ? <button type="button" disabled={savingId === member.id} onClick={() => setPendingMemberStatus({ member, status: "suspended" })}>暂停</button> : <button className="restore" type="button" disabled={savingId === member.id} onClick={() => void updateMember(member, { status: "active" })}>恢复</button>}<button className="remove" type="button" disabled={savingId === member.id} onClick={() => setPendingMemberStatus({ member, status: "removed" })}>移除</button></div>)}</div></td><td>{new Date(member.created_at).toLocaleDateString("zh-CN")}</td></tr>)}</tbody></table></article>
+      {invitations.length > 0 && <article className="panel pending-panel"><div className="panel-heading"><div><p className="section-kicker">待接受邀请</p><h2>{invitations.length} 份有效邀请尚未完成</h2></div></div>{invitations.map((invitation) => <div className="pending-row pending-actions" key={invitation.id}><span>{invitation.email}</span><small>{organizationRoleLabels[invitation.organization_role] ?? invitation.organization_role} · {invitation.project_name ? `已预分配至 ${invitation.project_name}` : "暂未分配企业空间"}</small><em>{new Date(invitation.expires_at).toLocaleDateString("zh-CN")} 到期</em><button type="button" disabled={savingId === invitation.id} onClick={() => void revokeInvitation(invitation.id)}>撤销</button></div>)}</article>}
     </section>
 
     {role === "admin" && <aside className="member-side">
@@ -179,15 +186,15 @@ export function MemberManager() {
         {selectedProject ? <><div className="assignment-summary"><strong>{selectedProject.name}</strong><span>{assignedCount} 位已分配员工</span></div><div className="project-assignment-list">{activeEmployees.length ? activeEmployees.map((member) => {
           const membership = projectMemberships.find((item) => item.member_id === member.id && item.project_id === selectedProjectId);
           const operationId = `project:${member.id}:${selectedProjectId}`;
-          return <article className={membership ? "assigned" : ""} key={member.id}><label><input type="checkbox" aria-label={`为 ${member.display_name || member.email} 分配当前企业空间`} checked={Boolean(membership)} disabled={savingId === operationId} onChange={(event) => void updateProjectMembership(member, event.target.checked ? "assign" : "remove")} /><span><strong>{member.display_name || member.email}</strong><small>{member.email}</small></span></label><span className="status success">{membership ? "已分配" : "未分配"}</span></article>;
+          return <article className={membership ? "assigned" : ""} key={member.id}><label><input type="checkbox" aria-label={`为 ${member.display_name || member.email} 分配当前企业空间`} checked={Boolean(membership)} disabled={savingId === operationId} onChange={(event) => void updateProjectMembership(member, event.target.checked ? "assign" : "remove")} /><span><strong>{member.display_name || member.email}</strong><small>{member.email}{member.role === "technician" ? " · 技术人员" : ""}</small></span></label><span className="status success">{membership ? "已分配" : "未分配"}</span></article>;
         }) : <div className="assignment-empty">当前公司暂无可分配的员工。</div>}</div></> : <div className="assignment-empty">请先创建企业空间。</div>}
         {projectMessage && <div className="assignment-success" role="status">{projectMessage}</div>}
         <small className="assignment-admin-note">公司管理员默认可访问全部企业空间，因此不在这里重复分配。</small>
       </section>
 
       <section className="create-panel">
-        <p className="section-kicker">邀请新员工</p><h2>邀请公司员工</h2><p>生成邀请链接后，对方设置姓名和密码即可登录。可在邀请时预分配一个企业空间，也可加入后再分配。</p>
-        <form className="stack-form" onSubmit={invite}><label>邮箱<input name="email" type="email" required placeholder="name@company.com" /></label><label>公司身份<input value="公司员工" readOnly /></label><label>分配企业空间<select name="projectId" value={inviteProjectId} onChange={(event) => setInviteProjectId(event.target.value)}><option value="">暂不分配</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label><button className="primary-button" disabled={inviting}>{inviting ? "正在生成…" : "生成邀请链接"}</button></form>
+        <p className="section-kicker">邀请新成员</p><h2>邀请公司成员</h2><p>生成邀请链接后，对方设置姓名和密码即可登录。可选择邀请「公司员工」或「技术人员」（技术人员可访问平台运维与公司设置，含模型配置），也可同时预分配企业空间。</p>
+        <form className="stack-form" onSubmit={invite}><label>邮箱<input name="email" type="email" required placeholder="name@company.com" /></label><label>公司身份<select name="organizationRole" value={inviteRole} onChange={(event) => setInviteRole(event.target.value === "technician" ? "technician" : "member")}><option value="member">公司员工</option><option value="technician">技术人员</option></select></label><label>分配企业空间<select name="projectId" value={inviteProjectId} onChange={(event) => setInviteProjectId(event.target.value)}><option value="">暂不分配</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label><button className="primary-button" disabled={inviting}>{inviting ? "正在生成…" : "生成邀请链接"}</button></form>
         {inviteUrl && <div className="invite-result" role="status"><strong>邀请已创建</strong><input readOnly value={inviteUrl} aria-label="邀请链接" /><button type="button" onClick={copyInvite}>{copyMessage || "复制链接"}</button></div>}
       </section>
     </aside>}</SplitWorkspace>

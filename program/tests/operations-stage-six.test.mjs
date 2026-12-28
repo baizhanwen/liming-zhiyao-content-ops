@@ -33,7 +33,7 @@ test("operations center monitors failures, heartbeats, overdue reviews, audit, a
     readFile(new URL("../lib/model-service-status.ts", import.meta.url), "utf8"),
   ]);
   assert.match(route, /getOrganizationAccess/);
-  assert.match(route, /只有公司管理员可以查看本公司用量、配额和审计记录/);
+  assert.match(route, /只有公司管理员或技术人员可以查看本公司用量、配额和审计记录/);
   assert.match(route, /STALE_ANALYSIS_JOBS/);
   assert.match(route, /FAILED_MODEL_CALLS/);
   assert.match(route, /OVERDUE_REVIEWS/);

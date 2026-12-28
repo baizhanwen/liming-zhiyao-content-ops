@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ensureUser, getD1, getOrganizationAccess } from "../../../../db/runtime";
 import { apiError, errorResponse } from "../../../../lib/api-response";
+import { canManageModelSettings } from "../../../../lib/authorization";
 import { readRequestIdentity } from "../../../../lib/request-auth";
 import { modelRoles, ModelSettingsError, probeSavedModelConfiguration, readModelSettings } from "../../../../lib/model-settings";
 
@@ -15,7 +16,7 @@ export async function POST(request: Request) {
     if (!parsed.success) return apiError("INVALID_MODEL_TEST", "模型测试范围无效。", 400);
     const { organizationId, role } = parsed.data;
     const access = await getOrganizationAccess(identity.authSubject, organizationId);
-    if (!access || access.organizationRole !== "admin") return apiError("ADMIN_REQUIRED", "只有公司管理员可以测试模型。", 403);
+    if (!access || !canManageModelSettings(access.organizationRole)) return apiError("ADMIN_REQUIRED", "只有公司管理员或技术人员可以测试模型。", 403);
     const user = await ensureUser(identity);
     const db = getD1();
     const previous = await db.prepare("SELECT created_at FROM audit_logs WHERE organization_id = ? AND action = 'model.connection_test' AND target_id = ? ORDER BY created_at DESC LIMIT 1").bind(organizationId, role).first<{ created_at: string }>();
